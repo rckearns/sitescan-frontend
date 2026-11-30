@@ -477,6 +477,25 @@ async function api(path, opts = {}) {
   return res.json();
 }
 
+// For writes that need the error message (and DELETEs that return no body).
+async function apiSend(path, method, body) {
+  const token = getToken();
+  const res = await fetch(`${API}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = res.status === 204 ? null : await res.json().catch(() => null);
+  if (!res.ok) {
+    const d = data?.detail;
+    throw new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join("; ") : "Couldn't save. Try again.");
+  }
+  return data;
+}
+
+// True for admins (ADMIN_EMAILS); turns on the edit controls on contractor pages.
+const AdminContext = createContext(false);
+
 // ─── AUTH SCREEN ────────────────────────────────────────────────────────────
 
 function AuthScreen({ onAuth }) {
@@ -1492,7 +1511,7 @@ const TRADE_SEQUENCE = [
   "general", "demolition", "grading-sitework", "framing", "masonry",
   "concrete", "roofing", "siding-exterior", "windows-doors",
   "drywall-finishes", "insulation", "plumbing", "hvac", "electrical",
-  "fire-protection",
+  "fire-protection", "vendor",
 ];
 
 const TRADE_ICONS = {
@@ -1511,6 +1530,7 @@ const TRADE_ICONS = {
   "fire-protection": "\u{1F525}",
   "insulation": "\u{1F9E4}",
   "general": "\u{1F3D7}\uFE0F",
+  "vendor": "\u{1F4E6}",
 };
 
 const MIN_VALUE_THRESHOLDS = [
@@ -2331,6 +2351,7 @@ function SubContact({ contact }) {
   return (
     <div style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: 12, marginTop: 3 }}>
       {contact.phone && <a href={`tel:${contact.phone.replace(/[^\d+]/g, "")}`} style={link}>{contact.phone}</a>}
+      {contact.email && <a href={`mailto:${contact.email}`} style={link}>{contact.email}</a>}
       {site && <a href={contact.website} target="_blank" rel="noopener noreferrer" style={link}>{site}</a>}
       {contact.address && <span style={{ color: C.textMuted }}>{contact.address.replace(/, USA$/, "")}</span>}
     </div>
@@ -2359,6 +2380,11 @@ function SubRow({ sub, onOpen }) {
         <SubContact contact={sub.contact} />
         <LocalBadge sub={sub} />
       </div>
+      {sub.notes && (
+        <div title={sub.notes} style={{ color: C.textSub, fontSize: 11, marginTop: 3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          📝 {sub.notes}
+        </div>
+      )}
     </div>
   );
 }
@@ -2715,8 +2741,13 @@ function ContractorDetail({ contractor: initial, onClose }) {
   const setStack = (f) => setNav({ root: initial, stack: f(stack) });
   const contractor = stack.length ? stack[stack.length - 1] : initial;
   const key = contractor?.key;
-  const { data, failed } = useApiGet(key ? `/directory/trades/contractor?key=${encodeURIComponent(key)}` : null,
+  const isAdmin = useContext(AdminContext);
+  const [version, setVersion] = useState(0);        // bumped after an admin edit, to reload
+  const [editing, setEditing] = useState(null);     // key being edited
+  const { data, failed } = useApiGet(key ? `/directory/trades/contractor?key=${encodeURIComponent(key)}${version ? `&v=${version}` : ""}` : null,
     (d) => Array.isArray(d?.permits));
+  const { data: tradeList } = useApiGet(key ? "/directory/trades/list" : null, Array.isArray);
+  const tradeLabel = (id) => tradeList?.find((t) => t.id === id)?.label || id;
 
   useEffect(() => {
     if (!contractor) return undefined;
@@ -2746,12 +2777,33 @@ function ContractorDetail({ contractor: initial, onClose }) {
           </button>
         )}
         <div style={{ fontSize: 11, color: C.textMuted, textTransform: "uppercase", letterSpacing: ".07em", marginBottom: 4 }}>
-          {contractor.kind === "sub" ? `Subcontractor${contractor.specialty ? ` · ${contractor.specialty}` : ""}` : contractor.kind === "gc" ? "General contractor" : "Contractor"}
+          {data?.trades?.length
+            ? (data.trades.length === 1 && data.trades[0] === "vendor" ? "Vendor / supplier"
+              : data.trades.length === 1 && data.trades[0] === "general" ? (contractor.kind === "sub" ? "Subcontractor" : "General contractor")
+              : `${contractor.kind === "gc" ? "Contractor" : "Subcontractor"} · ${data.trades.map(tradeLabel).join(", ")}`)
+            : contractor.kind === "sub" ? `Subcontractor${contractor.specialty ? ` · ${contractor.specialty}` : ""}` : contractor.kind === "gc" ? "General contractor" : "Contractor"}
+          {data?.edit?.hidden && <span style={{ color: C.orange, marginLeft: 8 }}>· Hidden from lists</span>}
         </div>
         <h2 style={{ margin: "0 32px 4px 0", color: C.text, fontSize: 20 }}>
-          {contractor.name}<LicensedBadge licenses={contractor.licenses} />
+          {data?.name || contractor.name}<LicensedBadge licenses={contractor.licenses} />
         </h2>
-        <SaveContractorButton contractor={contractor} />
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <SaveContractorButton contractor={contractor} />
+          {isAdmin && data && editing !== key && (
+            <button style={chipStyle(false, C.sky)} onClick={() => setEditing(key)}>✎ Edit (admin)</button>
+          )}
+        </div>
+        {data && <SubContact contact={data.contact} />}
+        {data?.notes && (
+          <div style={{ margin: "10px 0 4px", padding: "10px 12px", background: `${C.navy}40`, border: `1px solid ${C.border}`, borderRadius: 8, color: C.text, fontSize: 13, whiteSpace: "pre-wrap" }}>
+            <div style={{ fontSize: 10, color: C.textMuted, textTransform: "uppercase", letterSpacing: ".07em", marginBottom: 4 }}>Notes</div>
+            {data.notes}
+          </div>
+        )}
+        {isAdmin && data && editing === key && (
+          <ContractorEditForm contractorKey={key} data={data} tradeList={tradeList || []}
+            onDone={(changed) => { setEditing(null); if (changed) setVersion((v) => v + 1); }} />
+        )}
         {contractor.also_known_as?.length > 0 && (
           <div style={{ fontSize: 11, color: C.textMuted, fontStyle: "italic", marginBottom: 6 }}>aka {contractor.also_known_as.join(", ")}</div>
         )}
@@ -2819,6 +2871,240 @@ function ContractorDetail({ contractor: initial, onClose }) {
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+
+// ─── CONTRACTOR EDITS (admins only) ─────────────────────────────────────────
+
+const CONTACT_FIELDS = [["phone", "Phone"], ["email", "Email"], ["website", "Website"], ["address", "Address"]];
+const adminInput = {
+  background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 7, padding: "7px 10px",
+  fontSize: 13, fontFamily: "'DM Sans', sans-serif", width: "100%", boxSizing: "border-box",
+};
+const adminLabel = { display: "block", fontSize: 11, color: C.textMuted, marginBottom: 3 };
+const adminBtn = (primary) => ({
+  padding: "7px 16px", background: primary ? C.orange : "none", color: primary ? "#000" : C.textSub,
+  border: primary ? "none" : `1px solid ${C.border}`, borderRadius: 8, fontWeight: primary ? 700 : 400,
+  fontSize: 13, cursor: "pointer", fontFamily: "'DM Sans', sans-serif",
+});
+
+function TradePicker({ tradeList, value, onChange }) {
+  const toggle = (id) => onChange(value.includes(id) ? value.filter((t) => t !== id) : [...value, id]);
+  return (
+    <div role="group" aria-label="Trades" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+      {tradeList.map((t) => (
+        <button key={t.id} type="button" aria-pressed={value.includes(t.id)} style={chipStyle(value.includes(t.id), C.sky)} onClick={() => toggle(t.id)}>
+          {TRADE_ICONS[t.id] || ""} {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// Admin form on a contractor's page: name, trade, contact details, notes, hidden.
+// Contact fields start from what's shown; a field left at the looked-up value stays automatic,
+// and a cleared field hides the looked-up value.
+function ContractorEditForm({ contractorKey, data, tradeList, onDone }) {
+  const edit = data.edit || {};
+  const auto = data.auto_contact || {};
+  const [form, setForm] = useState(() => ({
+    name: edit.name || "",
+    trades: edit.trades || [],
+    notes: edit.notes || "",
+    hidden: !!edit.hidden,
+    ...Object.fromEntries(CONTACT_FIELDS.map(([f]) => [f, edit[f] ?? auto[f] ?? ""])),
+  }));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const autoLabel = (data.auto_trades || []).map((t) => tradeList.find((x) => x.id === t)?.label || t).join(", ");
+
+  const save = async () => {
+    setBusy(true); setError("");
+    try {
+      const body = { name: form.name.trim(), label: data.permit_name || "", trades: form.trades, notes: form.notes, hidden: form.hidden };
+      for (const [f] of CONTACT_FIELDS) {
+        const v = form[f].trim();
+        body[f] = v === (auto[f] || "") ? null : v;
+      }
+      await apiSend(`/admin/contractors/${encodeURIComponent(contractorKey)}`, "PUT", body);
+      onDone(true);
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  const reset = async () => {
+    if (!window.confirm(edit.added
+      ? "Remove this company? It was added by hand, so it will disappear from every list."
+      : "Undo every change to this contractor (name, trade, contact details, notes, hidden)?")) return;
+    setBusy(true); setError("");
+    try {
+      await apiSend(`/admin/contractors/${encodeURIComponent(contractorKey)}`, "DELETE");
+      onDone(true);
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <div style={{ margin: "12px 0", padding: 14, border: `1px solid ${C.sky}55`, borderRadius: 10, background: `${C.sky}0a` }}>
+      <div style={{ fontWeight: 700, color: C.text, fontSize: 14, marginBottom: 2 }}>Edit contractor</div>
+      <div style={{ color: C.textMuted, fontSize: 11, marginBottom: 12 }}>
+        Every user sees these changes.{edit.updated_by ? ` Last changed by ${edit.updated_by}${edit.updated_at ? ` on ${fmtDate(edit.updated_at)}` : ""}.` : ""}
+      </div>
+      <label style={adminLabel} htmlFor="ce-name">Display name (blank = name on permits)</label>
+      <input id="ce-name" style={{ ...adminInput, marginBottom: 12 }} value={form.name} placeholder={data.permit_name || ""} onChange={(e) => set("name", e.target.value)} />
+
+      <div style={adminLabel}>
+        Category {form.trades.length === 0 ? `(automatic${autoLabel ? `: ${autoLabel}` : ""})` : ""}
+        {form.trades.length > 0 && (
+          <button type="button" style={{ ...homeLinkBtn, fontSize: 11, marginLeft: 8 }} onClick={() => set("trades", [])}>Use automatic</button>
+        )}
+      </div>
+      <div style={{ marginBottom: 12 }}><TradePicker tradeList={tradeList} value={form.trades} onChange={(v) => set("trades", v)} /></div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))", gap: 10, marginBottom: 12 }}>
+        {CONTACT_FIELDS.map(([f, label]) => (
+          <div key={f}>
+            <label style={adminLabel} htmlFor={`ce-${f}`}>
+              {label}{auto[f] && form[f].trim() !== auto[f] ? " (changed)" : ""}
+            </label>
+            <input id={`ce-${f}`} style={adminInput} value={form[f]} onChange={(e) => set(f, e.target.value)}
+              placeholder={auto[f] ? `Hidden (was ${auto[f]})` : ""} />
+          </div>
+        ))}
+      </div>
+
+      <label style={adminLabel} htmlFor="ce-notes">Notes</label>
+      <textarea id="ce-notes" rows={4} style={{ ...adminInput, resize: "vertical", marginBottom: 10 }} value={form.notes}
+        onChange={(e) => set("notes", e.target.value)} placeholder="Shown on this contractor's page to everyone" />
+
+      <label style={{ color: C.textSub, fontSize: 12, display: "flex", gap: 6, alignItems: "center", cursor: "pointer", marginBottom: 12 }}>
+        <input type="checkbox" checked={form.hidden} onChange={(e) => set("hidden", e.target.checked)} />
+        Hide from all contractor lists
+      </label>
+
+      {error && <div role="alert" style={{ color: "#ef4444", fontSize: 12, marginBottom: 8 }}>{error}</div>}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button style={adminBtn(true)} onClick={save} disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+        <button style={adminBtn(false)} onClick={() => onDone(false)} disabled={busy}>Cancel</button>
+        {data.edit && (
+          <button style={{ ...adminBtn(false), marginLeft: "auto", color: C.orange }} onClick={reset} disabled={busy}>
+            {edit.added ? "Remove company" : "Undo all changes"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Add a company that doesn't pull permits, e.g. a vendor or supplier.
+function AddCompanyForm({ tradeList, onAdded }) {
+  const blank = { name: "", trades: ["vendor"], phone: "", email: "", website: "", address: "", notes: "" };
+  const [form, setForm] = useState(blank);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const add = async () => {
+    setBusy(true); setError("");
+    try {
+      const body = { ...form, name: form.name.trim() };
+      for (const [f] of CONTACT_FIELDS) body[f] = form[f].trim() || null;
+      const created = await apiSend("/admin/contractors", "POST", body);
+      setForm(blank);
+      onAdded(created);
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div style={{ padding: 14, border: `1px solid ${C.border}`, borderRadius: 12, background: C.surface, marginBottom: 16 }}>
+      <div style={{ fontWeight: 700, color: C.text, fontSize: 15, marginBottom: 2 }}>Add a company</div>
+      <div style={{ color: C.textMuted, fontSize: 12, marginBottom: 12 }}>For vendors, suppliers and others who don't show up in permits. They appear under their category in Contractors → By trade.</div>
+      <label style={adminLabel} htmlFor="ac-name">Company name</label>
+      <input id="ac-name" style={{ ...adminInput, marginBottom: 12 }} value={form.name} onChange={(e) => set("name", e.target.value)} />
+      <div style={adminLabel}>Category</div>
+      <div style={{ marginBottom: 12 }}><TradePicker tradeList={tradeList} value={form.trades} onChange={(v) => set("trades", v)} /></div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))", gap: 10, marginBottom: 12 }}>
+        {CONTACT_FIELDS.map(([f, label]) => (
+          <div key={f}>
+            <label style={adminLabel} htmlFor={`ac-${f}`}>{label}</label>
+            <input id={`ac-${f}`} style={adminInput} value={form[f]} onChange={(e) => set(f, e.target.value)} />
+          </div>
+        ))}
+      </div>
+      <label style={adminLabel} htmlFor="ac-notes">Notes</label>
+      <textarea id="ac-notes" rows={3} style={{ ...adminInput, resize: "vertical", marginBottom: 10 }} value={form.notes} onChange={(e) => set("notes", e.target.value)} />
+      {error && <div role="alert" style={{ color: "#ef4444", fontSize: 12, marginBottom: 8 }}>{error}</div>}
+      <button style={adminBtn(true)} onClick={add} disabled={busy || !form.name.trim() || form.trades.length === 0}>
+        {busy ? "Adding…" : "Add company"}
+      </button>
+    </div>
+  );
+}
+
+function ContractorEditsAdmin() {
+  const [version, setVersion] = useState(0);
+  const [selected, setSelected] = useState(null);
+  const [query, setQuery] = useState("");
+  const { data: edits, loading, failed } = useApiGet(`/admin/contractors${version ? `?v=${version}` : ""}`, Array.isArray);
+  const { data: tradeList } = useApiGet("/directory/trades/list", Array.isArray);
+  const label = (id) => tradeList?.find((t) => t.id === id)?.label || id;
+  const q = query.trim().toLowerCase();
+  const shown = (edits || []).filter((e) => !q || [e.label, e.key, e.notes].some((v) => (v || "").toLowerCase().includes(q)));
+  const close = () => { setSelected(null); setVersion((v) => v + 1); };
+  return (
+    <div>
+      <ContractorDetail contractor={selected} onClose={close} />
+      <AddCompanyForm tradeList={tradeList || []} onAdded={(c) => { setVersion((v) => v + 1); setSelected({ key: c.key, name: c.name, kind: "sub" }); }} />
+      <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, overflow: "hidden" }}>
+        <div style={{ padding: "12px 14px", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", borderBottom: `1px solid ${C.border}` }}>
+          <div style={{ flex: "1 1 200px" }}>
+            <div style={{ fontWeight: 700, color: C.text, fontSize: 15 }}>Edited and added contractors</div>
+            <div style={{ color: C.textMuted, fontSize: 12 }}>To edit any other contractor, open it from the Contractors tab and choose Edit.</div>
+          </div>
+          <input type="search" aria-label="Search edited contractors" placeholder="Search" value={query} onChange={(e) => setQuery(e.target.value)}
+            style={{ ...adminInput, width: 200 }} />
+        </div>
+        {loading && !edits ? <div style={{ textAlign: "center", padding: 30 }}><div style={styles.spinner} /></div>
+          : failed ? <div style={{ color: C.textMuted, padding: 20, textAlign: "center" }}>Couldn't load edits.</div>
+          : shown.length === 0 ? <div style={{ color: C.textMuted, padding: 20, textAlign: "center", fontSize: 13 }}>{q ? "No matches." : "No contractors edited yet."}</div>
+          : shown.map((e) => (
+            <button key={e.key} type="button" className="card-row" onClick={() => setSelected({ key: e.key, name: e.label, kind: "sub" })} style={{
+              display: "block", width: "100%", textAlign: "left", padding: "10px 14px", background: "transparent", border: "none",
+              borderTop: `1px solid ${C.border}`, cursor: "pointer", fontFamily: "inherit", color: "inherit",
+            }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
+                <span style={{ color: C.text, fontWeight: 600, fontSize: 13 }}>{e.label}</span>
+                {e.added && <span style={{ fontSize: 10, color: C.sky }}>ADDED</span>}
+                {e.hidden && <span style={{ fontSize: 10, color: C.orange }}>HIDDEN</span>}
+                <span style={{ color: C.textMuted, fontSize: 11, marginLeft: "auto" }}>{e.updated_by}{e.updated_at ? ` · ${fmtDate(e.updated_at)}` : ""}</span>
+              </div>
+              <div style={{ color: C.textMuted, fontSize: 11, marginTop: 2 }}>
+                {e.trades.length ? e.trades.map(label).join(", ") : "Automatic category"}
+                {e.notes ? ` · 📝 ${e.notes.length > 80 ? `${e.notes.slice(0, 80)}…` : e.notes}` : ""}
+              </div>
+            </button>
+          ))}
+      </div>
+    </div>
+  );
+}
+
+const ADMIN_VIEWS = [["usage", "Usage"], ["contractors", "Contractors"]];
+
+function AdminTab() {
+  const [view, setView] = useState(() => {
+    try { return localStorage.getItem("admin_view") === "contractors" ? "contractors" : "usage"; } catch { return "usage"; }
+  });
+  const choose = (v) => {
+    setView(v);
+    try { localStorage.setItem("admin_view", v); } catch { /* storage unavailable */ }
+  };
+  return (
+    <div>
+      <div role="group" aria-label="Admin view" style={{ display: "flex", gap: 6, marginBottom: 14 }}>
+        {ADMIN_VIEWS.map(([id, label]) => (
+          <button key={id} aria-pressed={view === id} style={chipStyle(view === id, C.sky)} onClick={() => choose(id)}>{label}</button>
+        ))}
+      </div>
+      {view === "contractors" ? <ContractorEditsAdmin /> : <UsageTab />}
     </div>
   );
 }
@@ -5581,7 +5867,7 @@ export default function SiteScanApp() {
               { id: "company",      label: "Profile",                    icon: "🏢" },
               { id: "history",      label: "History",                    icon: "📊" },
               { id: "profile",      label: "Settings",                   icon: "⚙" },
-              ...(isAdmin ? [{ id: "usage", label: "Usage", icon: "📈" }] : []),
+              ...(isAdmin ? [{ id: "usage", label: "Admin", icon: "📈" }] : []),
             ].map((t) => (
               <button
                 key={t.id}
@@ -5687,8 +5973,8 @@ export default function SiteScanApp() {
           />
         )}
         {tab === "saved" && <SavedTab saved={saved} onUnsave={unsaveProject} />}
-        {tab === "contractors" && <ContractorsTab />}
-        {tab === "usage" && isAdmin && <UsageTab />}
+        {tab === "contractors" && <AdminContext.Provider value={isAdmin}><ContractorsTab /></AdminContext.Provider>}
+        {tab === "usage" && isAdmin && <AdminContext.Provider value={isAdmin}><AdminTab /></AdminContext.Provider>}
         {tab === "company" && <CompanyTab />}
         {tab === "history" && <HistoryTab history={history} onRefresh={loadHistory} />}
         {tab === "profile" && (
