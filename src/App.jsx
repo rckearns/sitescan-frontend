@@ -3854,6 +3854,18 @@ function AnalysisModal({ state, parcel, onClose, onRerun }) {
                   🏛 {zoningSummary(data.zoning)}
                 </p>
               )}
+              {data.last_sale && (
+                <p style={{ margin: "8px 0 0", color: C.textSub, fontSize: 13, lineHeight: 1.5 }}>
+                  🧾 Bought for {fmt$(data.last_sale.price)} on {fmtDate(`${data.last_sale.date}T12:00:00`)}
+                  {data.last_sale.deed ? ` (deed ${data.last_sale.deed})` : ""}. The pro formas use that price as the land cost.
+                </p>
+              )}
+              {data.project_on_file && (
+                <p style={{ margin: "8px 0 0", color: C.textSub, fontSize: 13, lineHeight: 1.5 }}>
+                  📐 Project on file with the City: {data.project_on_file.title || "see the GC pipeline"}. The first scenario prices it as filed,
+                  from the newest BAR, Planning or TRC filing and research notes.
+                </p>
+              )}
             </div>
 
             {(Number(data.version) < 4 || !data.rezoning_checked) && onRerun && (
@@ -3893,6 +3905,12 @@ function AnalysisModal({ state, parcel, onClose, onRerun }) {
                             border: `1px solid ${ZONING_FIT_LABELS[s.zoning_fit].color}`, color: ZONING_FIT_LABELS[s.zoning_fit].color,
                             fontSize: 10, fontWeight: 700, borderRadius: 4, padding: "1px 6px", textTransform: "uppercase",
                           }}>{ZONING_FIT_LABELS[s.zoning_fit].label}</span>
+                        )}
+                        {s.as_proposed && (
+                          <span title="The project filed with the City for this site, sized from its filings"
+                            style={{ fontSize: 10, fontWeight: 700, color: "#22c55e", border: "1px solid #22c55e66", borderRadius: 4, padding: "1px 6px", textTransform: "uppercase" }}>
+                            As filed
+                          </span>
                         )}
                         {s.if_rezoned && (
                           <span title="Upside case: the current zoning doesn't allow this use; it needs the approvals listed below"
@@ -3935,7 +3953,7 @@ function AnalysisModal({ state, parcel, onClose, onRerun }) {
                           ...(pf.exit === "sell"
                             ? [["Gross Sales", pf.gross_sales], ["Net Sales", pf.projected_value]]
                             : [["Stabilized NOI", pf.stabilized_noi], ["Projected Value", pf.projected_value]]),
-                          ...(pf.land_cost != null ? [["Land Cost", pf.land_cost]] : []),
+                          ...(pf.land_cost != null ? [[data.land_basis_source === "sale" ? "Land (price paid)" : "Land Cost", pf.land_cost]] : []),
                           ["Hard Costs", pf.estimated_hard_cost],
                           ["Soft Costs", pf.soft_costs],
                           ...(pf.financing_cost != null ? [["Financing", pf.financing_cost]] : []),
