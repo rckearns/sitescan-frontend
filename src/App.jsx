@@ -389,6 +389,9 @@ function parcelToProject(feat) {
     is_active: true,
     work_class: null,
     contractor: p.OWNER || "",
+    owner_label: p.OWNER_LABEL || "",
+    owner_type_label: p.OWNER_TYPE_LABEL || "",
+    notes: p.NOTES || "",
     permit_number: p.TMS || "",
     source_url: "",
     agency: "",
@@ -3087,11 +3090,14 @@ function ContractorEditsAdmin() {
   );
 }
 
-const ADMIN_VIEWS = [["usage", "Usage"], ["contractors", "Contractors"]];
+const ADMIN_VIEWS = [["usage", "Usage"], ["contractors", "Contractors"], ["parcels", "Parcels"]];
 
 function AdminTab() {
   const [view, setView] = useState(() => {
-    try { return localStorage.getItem("admin_view") === "contractors" ? "contractors" : "usage"; } catch { return "usage"; }
+    try {
+      const v = localStorage.getItem("admin_view");
+      return ADMIN_VIEWS.some(([id]) => id === v) ? v : "usage";
+    } catch { return "usage"; }
   });
   const choose = (v) => {
     setView(v);
@@ -3104,7 +3110,7 @@ function AdminTab() {
           <button key={id} aria-pressed={view === id} style={chipStyle(view === id, C.sky)} onClick={() => choose(id)}>{label}</button>
         ))}
       </div>
-      {view === "contractors" ? <ContractorEditsAdmin /> : <UsageTab />}
+      {view === "contractors" ? <ContractorEditsAdmin /> : view === "parcels" ? <ParcelNotesAdmin /> : <UsageTab />}
     </div>
   );
 }
@@ -3790,6 +3796,140 @@ function ParcelMapView({ parcels, analyses, selected, onSelect, renderCard }) {
 
 // ─── ANALYSIS MODAL ─────────────────────────────────────────────────────────
 
+// Reloads the Home parcel list after an admin changes a parcel's notes.
+const ParcelListContext = createContext(null);
+
+// Owner and notes on a parcel (everyone), with an edit form for admins.
+function ParcelNotes({ parcel }) {
+  const isAdmin = useContext(AdminContext);
+  const reloadList = useContext(ParcelListContext);
+  const tms = parcel?.TMS || "";
+  const [saved, setSaved] = useState(null);       // what this session saved, until the list reloads
+  const [editing, setEditing] = useState(false);
+  const shown = saved && saved.tms === tms ? saved : {
+    owner_label: parcel?.OWNER_LABEL || "", owner_type: parcel?.OWNER_TYPE || "",
+    owner_type_label: parcel?.OWNER_TYPE_LABEL || "", notes: parcel?.NOTES || "", hidden: false,
+  };
+  if (!tms) return null;
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ fontSize: 12, color: C.textSub, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "baseline" }}>
+        <span>
+          Owner: {shown.owner_label ? <strong style={{ color: C.text }}>{shown.owner_label}</strong> : (parcel?.OWNER || "—")}
+          {shown.owner_type_label ? ` · ${shown.owner_type_label}` : ""}
+          {shown.owner_label && parcel?.OWNER ? <span style={{ color: C.textMuted }}> (county: {parcel.OWNER})</span> : null}
+        </span>
+        {shown.hidden && <span style={{ color: C.orange }}>Hidden from the list</span>}
+        {isAdmin && !editing && (
+          <button style={{ ...homeLinkBtn, fontSize: 12 }} onClick={() => setEditing(true)}>✎ Owner & notes (admin)</button>
+        )}
+      </div>
+      {shown.notes && !editing && (
+        <div style={{ marginTop: 6, padding: "8px 10px", background: `${C.navy}40`, border: `1px solid ${C.border}`, borderRadius: 8, color: C.text, fontSize: 13, whiteSpace: "pre-wrap" }}>
+          {shown.notes}
+        </div>
+      )}
+      {isAdmin && editing && (
+        <ParcelNotesForm tms={tms} initial={shown} onDone={(row) => {
+          setEditing(false);
+          if (row !== undefined) { setSaved(row ? { ...row, tms } : { tms, owner_label: "", owner_type: "", owner_type_label: "", notes: "", hidden: false }); reloadList?.(); }
+        }} />
+      )}
+    </div>
+  );
+}
+
+function ParcelNotesForm({ tms, initial, onDone }) {
+  const { data: types } = useApiGet("/admin/parcels/owner-types", Array.isArray);
+  const [form, setForm] = useState({ owner_label: initial.owner_label, owner_type: initial.owner_type, notes: initial.notes, hidden: !!initial.hidden });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const save = async () => {
+    setBusy(true); setError("");
+    try {
+      onDone(await apiSend(`/admin/parcels/${encodeURIComponent(tms)}`, "PUT", form));
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  const clear = async () => {
+    if (!window.confirm("Remove the owner, notes and hidden setting from this parcel?")) return;
+    setBusy(true); setError("");
+    try {
+      await apiSend(`/admin/parcels/${encodeURIComponent(tms)}`, "DELETE");
+      onDone(null);
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div style={{ margin: "10px 0 4px", padding: 14, border: `1px solid ${C.sky}55`, borderRadius: 10, background: `${C.sky}0a` }}>
+      <div style={{ color: C.textMuted, fontSize: 11, marginBottom: 10 }}>Every user sees these, and the estimate is redone with them.</div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))", gap: 10, marginBottom: 10 }}>
+        <div>
+          <label style={adminLabel} htmlFor="pn-owner">Owner (who it really is)</label>
+          <input id="pn-owner" style={adminInput} value={form.owner_label} placeholder="e.g. Greystar" onChange={(e) => set("owner_label", e.target.value)} />
+        </div>
+        <div>
+          <label style={adminLabel} htmlFor="pn-type">Owner type</label>
+          <select id="pn-type" style={adminInput} value={form.owner_type} onChange={(e) => set("owner_type", e.target.value)}>
+            <option value="">—</option>
+            {(types || []).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+          </select>
+        </div>
+      </div>
+      <label style={adminLabel} htmlFor="pn-notes">Notes</label>
+      <textarea id="pn-notes" rows={4} style={{ ...adminInput, resize: "vertical", marginBottom: 10 }} value={form.notes}
+        onChange={(e) => set("notes", e.target.value)} placeholder="Plans, contacts, lease or sale status…" />
+      <label style={{ color: C.textSub, fontSize: 12, display: "flex", gap: 6, alignItems: "center", cursor: "pointer", marginBottom: 12 }}>
+        <input type="checkbox" checked={form.hidden} onChange={(e) => set("hidden", e.target.checked)} />
+        Hide from the development opportunities
+      </label>
+      {error && <div role="alert" style={{ color: "#ef4444", fontSize: 12, marginBottom: 8 }}>{error}</div>}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button style={adminBtn(true)} onClick={save} disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+        <button style={adminBtn(false)} onClick={() => onDone(undefined)} disabled={busy}>Cancel</button>
+        <button style={{ ...adminBtn(false), marginLeft: "auto", color: C.orange }} onClick={clear} disabled={busy}>Remove notes</button>
+      </div>
+    </div>
+  );
+}
+
+function ParcelNotesAdmin() {
+  const [version, setVersion] = useState(0);
+  const { data, loading, failed } = useApiGet(`/admin/parcels${version ? `?v=${version}` : ""}`, Array.isArray);
+  const reloadList = useContext(ParcelListContext);
+  const clear = async (row) => {
+    if (!window.confirm(`Remove the notes on ${row.owner_label || row.tms}${row.hidden ? " and put it back on the list" : ""}?`)) return;
+    await apiSend(`/admin/parcels/${encodeURIComponent(row.tms)}`, "DELETE").catch(() => {});
+    setVersion((v) => v + 1);
+    reloadList?.();
+  };
+  return (
+    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, overflow: "hidden" }}>
+      <div style={{ padding: "12px 14px", borderBottom: `1px solid ${C.border}` }}>
+        <div style={{ fontWeight: 700, color: C.text, fontSize: 15 }}>Parcel owners & notes</div>
+        <div style={{ color: C.textMuted, fontSize: 12 }}>To add notes, use “✎ Notes” on a parcel in the Home list, or “Owner & notes” in its analysis.</div>
+      </div>
+      {loading && !data ? <div style={{ textAlign: "center", padding: 30 }}><div style={styles.spinner} /></div>
+        : failed ? <div style={{ color: C.textMuted, padding: 20, textAlign: "center" }}>Couldn't load parcel notes.</div>
+        : !data?.length ? <div style={{ color: C.textMuted, padding: 20, textAlign: "center", fontSize: 13 }}>No parcel notes yet.</div>
+        : data.map((r) => (
+          <div key={r.tms} style={{ padding: "10px 14px", borderTop: `1px solid ${C.border}`, display: "flex", gap: 10, alignItems: "flex-start" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
+                <span style={{ color: C.text, fontWeight: 600, fontSize: 13 }}>{r.owner_label || "Owner not set"}</span>
+                {r.owner_type_label && <span style={{ color: C.textSub, fontSize: 11 }}>{r.owner_type_label}</span>}
+                <span style={{ color: C.textMuted, fontSize: 11 }}>TMS {r.tms}</span>
+                {r.hidden && <span style={{ fontSize: 10, color: C.orange }}>HIDDEN</span>}
+                <span style={{ color: C.textMuted, fontSize: 11, marginLeft: "auto" }}>{r.updated_by}{r.updated_at ? ` · ${fmtDate(r.updated_at)}` : ""}</span>
+              </div>
+              {r.notes && <div style={{ color: C.textSub, fontSize: 12, marginTop: 2, whiteSpace: "pre-wrap" }}>{r.notes}</div>}
+            </div>
+            <button style={{ ...homeLinkBtn, fontSize: 12, color: C.orange }} onClick={() => clear(r)}>{r.hidden ? "Unhide" : "Remove"}</button>
+          </div>
+        ))}
+    </div>
+  );
+}
+
 function AnalysisModal({ state, parcel, onClose, onRerun }) {
   if (!state) return null;
   const { loading, error, data } = state;
@@ -3826,6 +3966,7 @@ function AnalysisModal({ state, parcel, onClose, onRerun }) {
           </div>
           <h2 style={{ margin: 0, color: C.text, fontSize: 20, fontWeight: 700 }}>{addr}</h2>
           {tms && <div style={{ fontSize: 11, color: C.textMuted, marginTop: 2 }}>TMS: {tms}</div>}
+          <ParcelNotes parcel={parcel} />
         </div>
 
         {loading ? (
@@ -4073,7 +4214,10 @@ function MapTab({ mapHeight = "calc(100vh - 230px)", parcels = [], analyses = {}
         <div style={{ background: `${color}20`, border: `1px solid ${color}50`, borderRadius: 6, padding: "5px 10px", textAlign: "center", fontWeight: 700, color, fontSize: 12, marginBottom: 6 }}>
           {p.opp_score}% underutilized{summary?.use ? ` · ${summary.use}` : ""}
         </div>
-        <div style={{ color: "#aaa", fontSize: 10, marginBottom: 8 }}>Owner: {p.contractor || "—"} · TMS: {p.external_id || "—"}</div>
+        <div style={{ color: "#aaa", fontSize: 10, marginBottom: 8 }}>
+          Owner: {p.owner_label ? `${p.owner_label}${p.owner_type_label ? ` (${p.owner_type_label})` : ""}` : p.contractor || "—"} · TMS: {p.external_id || "—"}
+          {p.notes && <div style={{ marginTop: 3, color: "#ccc" }}>📝 {p.notes.length > 140 ? `${p.notes.slice(0, 140)}…` : p.notes}</div>}
+        </div>
         <button
           onClick={() => openParcelAnalysis(p)}
           style={{ width: "100%", padding: 7, background: "#f0a030", border: "none", borderRadius: 6, color: "#fff", fontWeight: 700, fontSize: 12, cursor: "pointer", fontFamily: "'DM Sans', sans-serif" }}
@@ -4491,6 +4635,9 @@ function ConstructionBadge({ c }) {
 }
 
 function ParcelCard({ parcel, analysis, status, error, onAnalyze, onOpenAnalysis, onDismiss, onShowOnMap, animDelay }) {
+  const isAdmin = useContext(AdminContext);
+  const reloadList = useContext(ParcelListContext);
+  const [notesOpen, setNotesOpen] = useState(false);
   const color = parcelColor(parcel.opp_score);
   const busy = status === "loading";
   const activate = () => {
@@ -4521,7 +4668,12 @@ function ParcelCard({ parcel, analysis, status, error, onAnalyze, onOpenAnalysis
             <div style={{ ...styles.projectMeta, display: "flex", flexWrap: "wrap", columnGap: 12, rowGap: 2 }}>
               {parcel.address && <span style={{ color: C.text }}>{parcel.address}</span>}
               {parcel.hood && <span>{parcel.hood}</span>}
-              {parcel.contractor && <span style={{ color: C.textMuted }}>Owner: {parcel.contractor}</span>}
+              {(parcel.owner_label || parcel.contractor) && (
+                <span style={{ color: C.textMuted }} title={parcel.owner_label ? `County record: ${parcel.contractor}` : undefined}>
+                  Owner: {parcel.owner_label ? <span style={{ color: C.text }}>{parcel.owner_label}</span> : parcel.contractor}
+                  {parcel.owner_type_label ? ` · ${parcel.owner_type_label}` : ""}
+                </span>
+              )}
               {onShowOnMap && parcel.latitude && (
                 <button
                   onClick={(e) => { e.stopPropagation(); onShowOnMap(parcel); }}
@@ -4531,8 +4683,23 @@ function ParcelCard({ parcel, analysis, status, error, onAnalyze, onOpenAnalysis
                   📍 Map
                 </button>
               )}
+              {isAdmin && parcel.external_id && (
+                <button
+                  onClick={(e) => { e.stopPropagation(); setNotesOpen((o) => !o); }}
+                  style={{ ...homeLinkBtn, fontSize: 11 }}
+                  aria-expanded={notesOpen}
+                  aria-label={`Owner and notes for ${parcel.address || "this parcel"}`}
+                >
+                  ✎ Notes
+                </button>
+              )}
             </div>
             {parcel.construction && <ConstructionBadge c={parcel.construction} />}
+            {parcel.notes && (
+              <div title={parcel.notes} style={{ color: C.textSub, fontSize: 12, marginTop: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                📝 {parcel.notes}
+              </div>
+            )}
           </div>
           <div className="project-header-side" style={{ display: "flex", alignItems: "center", gap: 12, flexShrink: 0 }}>
             <div className="parcel-land-value" style={{ textAlign: "right" }}
@@ -4571,6 +4738,14 @@ function ParcelCard({ parcel, analysis, status, error, onAnalyze, onOpenAnalysis
           onOpenAnalysis={onOpenAnalysis}
         />
       </div>
+      {isAdmin && notesOpen && (
+        <ParcelNotesForm
+          tms={parcel.external_id}
+          initial={{ owner_label: parcel.parcel_props?.OWNER_LABEL || "", owner_type: parcel.parcel_props?.OWNER_TYPE || "",
+            notes: parcel.parcel_props?.NOTES || "", hidden: false }}
+          onDone={(row) => { setNotesOpen(false); if (row !== undefined) reloadList?.(); }}
+        />
+      )}
     </div>
   );
 }
@@ -5904,6 +6079,8 @@ export default function SiteScanApp() {
       </header>
 
       {/* MAIN */}
+      <AdminContext.Provider value={isAdmin}>
+      <ParcelListContext.Provider value={loadParcelOpportunities}>
       <main className="app-main">
         {tab === "scanner" && (
           <>
@@ -6002,6 +6179,8 @@ export default function SiteScanApp() {
           />
         )}
       </main>
+      </ParcelListContext.Provider>
+      </AdminContext.Provider>
 
       {/* MAP OVERLAY */}
       {showMap && (
