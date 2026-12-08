@@ -3796,6 +3796,45 @@ function ParcelMapView({ parcels, analyses, selected, onSelect, renderCard }) {
 
 // ─── ANALYSIS MODAL ─────────────────────────────────────────────────────────
 
+// Hard and soft costs by line item (construction estimate, architecture & engineering, ...).
+function CostDetail({ pf, defaultOpen = false }) {
+  const d = pf?.cost_detail;
+  if (!d || (!d.hard?.length && !d.soft?.length)) return null;
+  const typical = d.hard_basis === "typical" || d.soft_basis === "typical";
+  const row = { display: "grid", gridTemplateColumns: "1fr auto auto", gap: "2px 14px", fontSize: 12, alignItems: "baseline" };
+  const num = { fontFamily: "'Space Mono', monospace", textAlign: "right", whiteSpace: "nowrap" };
+  const head = (label, total, unit) => (
+    <div style={{ ...row, marginTop: 8, paddingBottom: 3, borderBottom: `1px solid ${C.border}`, color: C.text, fontWeight: 700 }}>
+      <span>{label}</span><span style={{ ...num, color: C.textSub, fontWeight: 400 }}>{unit}</span><span style={num}>{fmt$(total)}</span>
+    </div>
+  );
+  return (
+    <details open={defaultOpen} style={{ marginTop: 8 }}>
+      <summary style={{ cursor: "pointer", fontSize: 12, color: C.sky }}>Cost detail: construction estimate and soft costs by line item</summary>
+      <div style={{ background: C.bg, borderRadius: 8, padding: "4px 12px 10px", marginTop: 6 }}>
+        {head("Construction estimate (hard costs)", pf.estimated_hard_cost, pf.hard_cost_psf ? `$${Math.round(pf.hard_cost_psf)}/SF${pf.gross_sf ? ` × ${pf.gross_sf.toLocaleString()} SF` : ""}` : "")}
+        {d.hard.map((i) => (
+          <div key={i.key} style={{ ...row, color: C.textSub, paddingTop: 3 }}>
+            <span>{i.label}</span><span style={num}>${Math.round(i.psf)}/SF</span><span style={{ ...num, color: C.text }}>{fmt$(i.amount)}</span>
+          </div>
+        ))}
+        {head("Soft costs", pf.soft_costs, pf.soft_cost_pct != null ? `${Math.round(pf.soft_cost_pct * 1000) / 10}% of hard` : "")}
+        {d.soft.map((i) => (
+          <div key={i.key} style={{ ...row, color: C.textSub, paddingTop: 3 }}>
+            <span>{i.label}</span><span style={num}>{Math.round(i.pct * 1000) / 10}%</span><span style={{ ...num, color: C.text }}>{fmt$(i.amount)}</span>
+          </div>
+        ))}
+        {typical && (
+          <div style={{ marginTop: 8, fontSize: 11, color: C.textMuted }}>
+            {d.hard_basis === "typical" && d.soft_basis === "typical" ? "Both totals are" : d.hard_basis === "typical" ? "The construction total is" : "The soft-cost total is"}
+            {" "}split by typical shares, not estimated line by line for this project. Open it as a pro forma to set each line.
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
 // Reloads the Home parcel list after an admin changes a parcel's notes.
 const ParcelListContext = createContext(null);
 
@@ -3930,7 +3969,7 @@ function ParcelNotesAdmin() {
   );
 }
 
-function AnalysisModal({ state, parcel, onClose, onRerun }) {
+function AnalysisModal({ state, parcel, onClose, onRerun, onProForma }) {
   if (!state) return null;
   const { loading, error, data } = state;
   const addr = [parcel?.HOUSE, parcel?.STREET].filter(Boolean).join(" ") || "Commercial Parcel";
@@ -4020,8 +4059,16 @@ function AnalysisModal({ state, parcel, onClose, onRerun }) {
 
             {/* Scenarios */}
             <div style={{ marginBottom: 20 }}>
-              <div style={{ fontSize: 12, fontWeight: 700, color: C.textSub, textTransform: "uppercase", letterSpacing: ".07em", marginBottom: 12 }}>
-                Development Scenarios
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: C.textSub, textTransform: "uppercase", letterSpacing: ".07em" }}>
+                  Development Scenarios
+                </div>
+                {onProForma && (
+                  <button style={chipStyle(false, C.orange)} onClick={() => onProForma(data)}
+                    title="Copy these scenarios into your own pro forma: change the price, loan terms and every cost line">
+                    ✎ Edit as my pro forma
+                  </button>
+                )}
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 {(data.scenarios || []).map((s, i) => {
@@ -4124,6 +4171,7 @@ function AnalysisModal({ state, parcel, onClose, onRerun }) {
                           </div>
                         )}
                       </div>
+                      <CostDetail pf={pf} />
                       {breakevenLines(pf, data.pencil_threshold).map((line, k) => (
                         <div key={k} style={{ marginTop: 8, fontSize: 12, color: k === 0 ? C.text : C.textMuted, lineHeight: 1.5 }}>
                           {k === 0 ? "⚖ " : ""}{line}
@@ -4634,7 +4682,7 @@ function ConstructionBadge({ c }) {
   );
 }
 
-function ParcelCard({ parcel, analysis, status, error, onAnalyze, onOpenAnalysis, onDismiss, onShowOnMap, animDelay }) {
+function ParcelCard({ parcel, analysis, status, error, onAnalyze, onOpenAnalysis, onDismiss, onShowOnMap, onProForma, animDelay }) {
   const isAdmin = useContext(AdminContext);
   const reloadList = useContext(ParcelListContext);
   const [notesOpen, setNotesOpen] = useState(false);
@@ -4681,6 +4729,16 @@ function ParcelCard({ parcel, analysis, status, error, onAnalyze, onOpenAnalysis
                   aria-label={`Show ${parcel.address || "this parcel"} on the map`}
                 >
                   📍 Map
+                </button>
+              )}
+              {onProForma && parcel.external_id && (
+                <button
+                  onClick={(e) => { e.stopPropagation(); onProForma(parcel); }}
+                  style={{ ...homeLinkBtn, fontSize: 11 }}
+                  title="Price this parcel yourself: your purchase price, loan terms and cost lines"
+                  aria-label={`Pro forma for ${parcel.address || "this parcel"}`}
+                >
+                  🧮 Pro forma
                 </button>
               )}
               {isAdmin && parcel.external_id && (
@@ -5352,20 +5410,34 @@ const PF_KINDS = Object.fromEntries(Object.values(PF_FIELDS).flat().map(([k, , k
 // server are shown as they are, with fractions (0.25) as percents (25).
 const pfShow = (v, kind) => (v == null ? "" : typeof v === "string" ? v
   : kind === "pct" && v <= 1 ? String(Math.round(v * 1000) / 10) : String(v));
+const pfValue = (v, kind) => (typeof v !== "string" ? v : kind === "pct" ? (pfNum(v) == null ? null : pfNum(v) / 100) : pfNum(v));
+const pfItems = (items, kind) => (items && typeof items === "object"
+  ? Object.fromEntries(Object.entries(items).map(([k, v]) => [k, pfValue(v, kind)])) : items);
 // Scenarios as the server expects them: typed text to numbers, typed percents to fractions.
 const pfToApi = (scenarios) => scenarios.map((s) => ({
   ...s,
   assumptions: Object.fromEntries(Object.entries(s.assumptions || {}).map(([k, v]) => [k,
-    typeof v !== "string" || !PF_KINDS[k] ? v : PF_KINDS[k] === "pct" ? (pfNum(v) == null ? null : pfNum(v) / 100) : pfNum(v)])),
+    k === "hard_cost_breakdown" ? pfItems(v, "num") : k === "soft_cost_breakdown" ? pfItems(v, "pct")
+      : PF_KINDS[k] ? pfValue(v, PF_KINDS[k]) : v])),
 }));
+const pfScenarios = (analysis) => (analysis?.scenarios || []).map((s) => ({
+  name: s.name || "", use_type: s.use_type || "", description: s.description || "",
+  zoning_fit: s.zoning_fit || "by_right", zoning_notes: s.zoning_notes || "", assumptions: s.assumptions || {},
+}));
+// Line items offered when itemizing (the server knows the same keys).
+const PF_HARD_ITEMS = [["sitework", "Sitework & foundations"], ["structure", "Structure & shell"], ["mep", "Mech., electrical & plumbing"],
+  ["interiors", "Interiors & finishes"], ["parking", "Structured parking"], ["gc", "General conditions & GC fee"], ["contingency", "Construction contingency"]];
+const PF_SOFT_ITEMS = [["arch_eng", "Architecture & engineering"], ["permits", "Permits & impact fees"], ["legal", "Legal, accounting & insurance"],
+  ["dev_fee", "Developer fee"], ["marketing", "Marketing & leasing"], ["ffe", "FF&E & pre-opening"], ["contingency", "Soft-cost contingency"]];
 
-function prospectFromParcel(p) {
+function prospectFromParcel(p, analysis) {
   const addr = [p.HOUSE, p.STREET].filter(Boolean).join(" ") || `Parcel ${p.TMS}`;
   const sold = Number(p.SALE_PRICE) >= 50000 ? Number(p.SALE_PRICE) : null;
   return {
     id: null, name: `${addr}${p.CITY ? `, ${p.CITY}` : ""}`, tms: p.TMS || "", parcel: p,
-    price: Number(p.LAND_APPR) || Number(p.APPRVAL) || sold || "", rate: "", ltc: "", summary: "", zoning: null,
-    scenarios: [{ ...BLANK_SCENARIO, assumptions: { exit: "hold" } }],
+    price: analysis?.land_basis || Number(p.LAND_APPR) || Number(p.APPRVAL) || sold || "", rate: "", ltc: "",
+    summary: analysis?.summary || "", zoning: analysis?.zoning || null,
+    scenarios: analysis?.scenarios?.length ? pfScenarios(analysis) : [{ ...BLANK_SCENARIO, assumptions: { exit: "hold" } }],
   };
 }
 
@@ -5374,6 +5446,32 @@ function ProspectScenario({ s, result, isBest, threshold, onChange, onRemove }) 
   const exit = String(a.exit || "hold").toLowerCase() === "sell" ? "sell" : "hold";
   const setA = (k, v) => onChange({ ...s, assumptions: { ...a, [k]: v } });
   const pf = result?.proforma;
+  const hb = a.hard_cost_breakdown && typeof a.hard_cost_breakdown === "object" ? a.hard_cost_breakdown : null;
+  const sb = a.soft_cost_breakdown && typeof a.soft_cost_breakdown === "object" ? a.soft_cost_breakdown : null;
+  const itemized = !!(hb || sb);
+  // Start from the lines shown (the AI's, or the typical split of the totals typed so far).
+  const itemize = () => {
+    const d = pf?.cost_detail;
+    onChange({ ...s, assumptions: { ...a,
+      hard_cost_breakdown: hb || Object.fromEntries(PF_HARD_ITEMS.map(([k]) => [k, d?.hard?.find((i) => i.key === k)?.psf ?? 0])),
+      soft_cost_breakdown: sb || Object.fromEntries(PF_SOFT_ITEMS.map(([k]) => [k, d?.soft?.find((i) => i.key === k)?.pct ?? 0])),
+    } });
+  };
+  const useTotals = () => {
+    const rest = { ...a };
+    delete rest.hard_cost_breakdown;
+    delete rest.soft_cost_breakdown;
+    onChange({ ...s, assumptions: { ...rest, hard_cost_psf: pf?.hard_cost_psf ?? a.hard_cost_psf, soft_cost_pct: pf?.soft_cost_pct ?? a.soft_cost_pct } });
+  };
+  const setItem = (group, k, v) => setA(group, { ...(a[group] || {}), [k]: v });
+  const itemField = (group, kind) => ([k, label]) => (
+    <div key={k}>
+      <label style={adminLabel}>{label}
+        <input style={adminInput} inputMode="decimal" value={pfShow((a[group] || {})[k] === 0 ? "" : (a[group] || {})[k], kind)} placeholder="0"
+          onChange={(e) => setItem(group, k, e.target.value)} />
+      </label>
+    </div>
+  );
   const field = ([k, label, kind]) => (
     <div key={k}>
       <label style={adminLabel}>{label}
@@ -5403,8 +5501,29 @@ function ProspectScenario({ s, result, isBest, threshold, onChange, onRemove }) 
       </div>
       {s.description && <p style={{ margin: "0 0 10px", color: C.textSub, fontSize: 12, lineHeight: 1.5 }}>{s.description}</p>}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(140px, 100%), 1fr))", gap: 8, marginBottom: 12 }}>
-        {[...PF_FIELDS.common, ...PF_FIELDS[exit]].map(field)}
+        {[...PF_FIELDS.common, ...PF_FIELDS[exit]].filter(([k]) => !itemized || (k !== "hard_cost_psf" && k !== "soft_cost_pct")).map(field)}
       </div>
+      {itemized ? (
+        <div style={{ border: `1px solid ${C.border}`, borderRadius: 8, padding: "10px 12px", marginBottom: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", fontSize: 12, color: C.text, fontWeight: 700, marginBottom: 6 }}>
+            <span>Construction estimate, $ per gross SF{pf ? ` · total $${Math.round(pf.hard_cost_psf)}/SF` : ""}</span>
+            <button style={{ ...homeLinkBtn, fontSize: 12, fontWeight: 400 }} onClick={useTotals}>Use single totals instead</button>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(170px, 100%), 1fr))", gap: 8, marginBottom: 10 }}>
+            {PF_HARD_ITEMS.map(itemField("hard_cost_breakdown", "num"))}
+          </div>
+          <div style={{ fontSize: 12, color: C.text, fontWeight: 700, marginBottom: 6 }}>
+            Soft costs, % of construction{pf ? ` · total ${Math.round(pf.soft_cost_pct * 1000) / 10}%` : ""}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(170px, 100%), 1fr))", gap: 8 }}>
+            {PF_SOFT_ITEMS.map(itemField("soft_cost_breakdown", "pct"))}
+          </div>
+        </div>
+      ) : (
+        <button style={{ ...homeLinkBtn, fontSize: 12, marginBottom: 12, display: "block" }} onClick={itemize}>
+          + Itemize costs (architecture & engineering, permits, structure, MEP, contingency…)
+        </button>
+      )}
       {pf ? (
         <>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(130px, 100%), 1fr))", gap: 8, background: C.bg, borderRadius: 8, padding: "10px 12px" }}>
@@ -5425,6 +5544,7 @@ function ProspectScenario({ s, result, isBest, threshold, onChange, onRemove }) 
               </div>
             </div>
           </div>
+          <CostDetail pf={pf} />
           <div style={{ marginTop: 8, fontSize: 12, color: C.textSub, lineHeight: 1.5 }}>
             {breakevenLines(pf, threshold).map((l) => <div key={l}>{l}</div>)}
             <div style={{ color: C.textMuted }}>
@@ -5442,7 +5562,7 @@ function ProspectScenario({ s, result, isBest, threshold, onChange, onRemove }) 
   );
 }
 
-function ProspectSection() {
+function ProspectSection({ seed }) {
   const [saved, setSaved] = useState([]);
   const [query, setQuery] = useState("");
   const [lookup, setLookup] = useState(null);       // { loading, error, features }
@@ -5482,6 +5602,8 @@ function ProspectSection() {
     } catch (e) { setLookup({ error: e.message || "lookup failed" }); }
   };
   const start = (d) => { setDraft(d); setCalc(null); setMessage(""); setLookup(null); };
+  // Opened from a parcel in the listing ("Pro forma" / "Edit as my pro forma").
+  useEffect(() => { if (seed) start(seed); }, [seed]);
   const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
   const setScenario = (i, sc) => set({ scenarios: draft.scenarios.map((x, j) => (j === i ? sc : x)) });
 
@@ -5493,10 +5615,7 @@ function ProspectSection() {
       const a = d.analysis || {};
       set({
         price: d.price, summary: a.summary || "", zoning: a.zoning || null,
-        scenarios: (a.scenarios || []).map((s) => ({
-          name: s.name || "", use_type: s.use_type || "", description: s.description || "",
-          zoning_fit: s.zoning_fit || "by_right", zoning_notes: s.zoning_notes || "", assumptions: s.assumptions || {},
-        })),
+        scenarios: pfScenarios(a),
       });
     } catch (e) { setMessage(e.message); } finally { setBusy(""); }
   };
@@ -5650,6 +5769,7 @@ function LandingTab({
   const [selectedParcelId, setSelectedParcelId] = useState(null);
   const [parcelQuery, setParcelQuery] = useState("");
   const [lookup, setLookup] = useState(null);   // { q, loading, error, features }
+  const [prospectSeed, setProspectSeed] = useState(null);
   const { sortBy, fitsBonding, devLayout, gcSub, showBuilt } = prefs;
   const updatePrefs = (patch) => {
     const next = { ...prefs, ...patch };
@@ -5770,9 +5890,16 @@ function LandingTab({
       onOpenAnalysis={setOpenAnalysis}
       onDismiss={onDismiss}
       onShowOnMap={devLayout === "list" ? showOnMap : null}
+      onProForma={openProForma}
       animDelay={animDelay}
     />
   );
+  // A parcel from the listing as the user's own pro forma, starting from its estimate if it has one.
+  const openProForma = (parcel, analysis) => {
+    setProspectSeed(prospectFromParcel(parcel.parcel_props, analysis || analyses[parcel.external_id]));
+    setOpenAnalysis(null);
+    choose("proforma");
+  };
   const selectedParcel = selectedParcelId ? allParcels.find((p) => p.id === selectedParcelId) || null : null;
 
   const lookupPanel = pq && lookup?.q?.toLowerCase() === pq ? (
@@ -5942,6 +6069,7 @@ function LandingTab({
           data: analysisStatus[openAnalysis.external_id] === "loading" ? null : analyses[openAnalysis.external_id],
         } : null}
         parcel={openAnalysis?.parcel_props}
+        onProForma={openAnalysis ? (data) => openProForma(openAnalysis, data) : null}
         onClose={() => setOpenAnalysis(null)}
         onRerun={openAnalysis ? () => onAnalyze(openAnalysis, { refresh: true }) : null}
       />
@@ -5974,7 +6102,7 @@ function LandingTab({
         })}
       </div>
 
-      {view === "proforma" ? <ProspectSection /> : view === "developer" ? (
+      {view === "proforma" ? <ProspectSection seed={prospectSeed} /> : view === "developer" ? (
         <LandingSection
           key="developer"
           blurb="Commercial parcels where land value outweighs improvements, highest opportunity first. Ideal use, project size and profit on cost are AI estimates; treat them as a starting point, not an appraisal."
