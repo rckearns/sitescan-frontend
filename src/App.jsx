@@ -4800,7 +4800,10 @@ function LandingSection({ blurb, summary, hiddenControl, controls, items, loadin
 }
 
 function readHomeView() {
-  try { return localStorage.getItem(HOME_VIEW_KEY) === "gc" ? "gc" : "developer"; } catch { return "developer"; }
+  try {
+    const v = localStorage.getItem(HOME_VIEW_KEY);
+    return v === "gc" || v === "proforma" ? v : "developer";
+  } catch { return "developer"; }
 }
 
 // ─── GC PIPELINE ────────────────────────────────────────────────────────────
@@ -5332,6 +5335,310 @@ function GcPipelineSection() {
   );
 }
 
+// ─── PRO FORMA FOR A PROSPECTIVE PROPERTY ────────────────────────────────────
+// The user's own pro forma: any county parcel (or none), the price they'd pay, their loan
+// terms, and scenarios the AI suggests or they type in. The server does the math
+// (/prospect/calculate) so it matches the estimates elsewhere. Saved per user.
+
+const BLANK_SCENARIO = { name: "", use_type: "", zoning_fit: "by_right", assumptions: { exit: "hold" } };
+const PF_FIELDS = {
+  common: [["gross_sf", "Gross SF"], ["units", "Units / keys"], ["hard_cost_psf", "Hard cost $/SF"], ["soft_cost_pct", "Soft costs %", "pct"], ["build_months", "Build months"]],
+  hold: [["stabilized_noi", "Stabilized NOI $/yr"], ["cap_rate", "Exit cap rate %"]],
+  sell: [["saleable_sf", "Saleable SF"], ["sale_price_psf", "Sale price $/SF"], ["selling_cost_pct", "Selling costs %", "pct"]],
+};
+const pfNum = (v) => { const n = parseFloat(String(v ?? "").replace(/[$,%\s]/g, "")); return Number.isFinite(n) ? n : null; };
+const PF_KINDS = Object.fromEntries(Object.values(PF_FIELDS).flat().map(([k, , kind]) => [k, kind || "num"]));
+// What the user types stays as text (so "7." can become "7.5"). Numbers from the AI or the
+// server are shown as they are, with fractions (0.25) as percents (25).
+const pfShow = (v, kind) => (v == null ? "" : typeof v === "string" ? v
+  : kind === "pct" && v <= 1 ? String(Math.round(v * 1000) / 10) : String(v));
+// Scenarios as the server expects them: typed text to numbers, typed percents to fractions.
+const pfToApi = (scenarios) => scenarios.map((s) => ({
+  ...s,
+  assumptions: Object.fromEntries(Object.entries(s.assumptions || {}).map(([k, v]) => [k,
+    typeof v !== "string" || !PF_KINDS[k] ? v : PF_KINDS[k] === "pct" ? (pfNum(v) == null ? null : pfNum(v) / 100) : pfNum(v)])),
+}));
+
+function prospectFromParcel(p) {
+  const addr = [p.HOUSE, p.STREET].filter(Boolean).join(" ") || `Parcel ${p.TMS}`;
+  const sold = Number(p.SALE_PRICE) >= 50000 ? Number(p.SALE_PRICE) : null;
+  return {
+    id: null, name: `${addr}${p.CITY ? `, ${p.CITY}` : ""}`, tms: p.TMS || "", parcel: p,
+    price: Number(p.LAND_APPR) || Number(p.APPRVAL) || sold || "", rate: "", ltc: "", summary: "", zoning: null,
+    scenarios: [{ ...BLANK_SCENARIO, assumptions: { exit: "hold" } }],
+  };
+}
+
+function ProspectScenario({ s, result, isBest, threshold, onChange, onRemove }) {
+  const a = s.assumptions || {};
+  const exit = String(a.exit || "hold").toLowerCase() === "sell" ? "sell" : "hold";
+  const setA = (k, v) => onChange({ ...s, assumptions: { ...a, [k]: v } });
+  const pf = result?.proforma;
+  const field = ([k, label, kind]) => (
+    <div key={k}>
+      <label style={adminLabel}>{label}
+        <input style={adminInput} inputMode="decimal" value={pfShow(a[k], kind)} onChange={(e) => setA(k, e.target.value)} />
+      </label>
+    </div>
+  );
+  return (
+    <div style={{ border: `1px solid ${isBest ? C.orange : C.border}`, borderRadius: 10, padding: 14, background: C.surfaceHi, marginBottom: 12 }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 10 }}>
+        <label style={{ ...adminLabel, flex: "2 1 200px", marginBottom: 0 }}>Scenario
+          <input style={adminInput} value={s.name} placeholder="e.g. 150-key hotel" onChange={(e) => onChange({ ...s, name: e.target.value })} />
+        </label>
+        <label style={{ ...adminLabel, flex: "1 1 130px", marginBottom: 0 }}>Exit
+          <select style={adminInput} value={exit} onChange={(e) => setA("exit", e.target.value)}>
+            <option value="hold">Hold & lease</option><option value="sell">Build to sell</option>
+          </select>
+        </label>
+        <label style={{ ...adminLabel, flex: "1 1 150px", marginBottom: 0 }}>Zoning
+          <select style={adminInput} value={s.zoning_fit || "by_right"} onChange={(e) => onChange({ ...s, zoning_fit: e.target.value })}>
+            <option value="by_right">Allowed by right (6 mo)</option>
+            <option value="needs_approval">Needs approval (15 mo)</option>
+            <option value="not_allowed">Needs rezoning (24 mo)</option>
+          </select>
+        </label>
+        <button style={{ ...homeLinkBtn, fontSize: 12, color: C.orange, paddingBottom: 8 }} onClick={onRemove}>Remove</button>
+      </div>
+      {s.description && <p style={{ margin: "0 0 10px", color: C.textSub, fontSize: 12, lineHeight: 1.5 }}>{s.description}</p>}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(140px, 100%), 1fr))", gap: 8, marginBottom: 12 }}>
+        {[...PF_FIELDS.common, ...PF_FIELDS[exit]].map(field)}
+      </div>
+      {pf ? (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(130px, 100%), 1fr))", gap: 8, background: C.bg, borderRadius: 8, padding: "10px 12px" }}>
+            {[["Land (your price)", fmt$(pf.land_cost)], ["Hard costs", fmt$(pf.estimated_hard_cost)], ["Soft costs", fmt$(pf.soft_costs)],
+              ["Financing", fmt$(pf.financing_cost)], ["Total cost", fmt$(pf.total_development_cost)],
+              [pf.exit === "sell" ? "Net sales" : "Value at exit", fmt$(pf.projected_value)], ["Profit", pf.profit < 0 ? `-${fmt$(-pf.profit)}` : fmt$(pf.profit)],
+              ...(pf.yield_on_cost != null ? [["Yield on cost", `${pf.yield_on_cost}%`]] : []),
+            ].map(([label, val]) => (
+              <div key={label}>
+                <div style={{ fontSize: 10, color: C.textMuted, textTransform: "uppercase", letterSpacing: ".06em" }}>{label}</div>
+                <div style={{ fontWeight: 700, color: C.text, fontSize: 13, fontFamily: "'Space Mono', monospace" }}>{val}</div>
+              </div>
+            ))}
+            <div>
+              <div style={{ fontSize: 10, color: C.textMuted, textTransform: "uppercase", letterSpacing: ".06em" }}>Profit on cost</div>
+              <div style={{ fontWeight: 700, fontSize: 15, fontFamily: "'Space Mono', monospace", color: pf.pencils ? "#22c55e" : "#ef4444" }}>
+                {pf.profit_margin || "—"}
+              </div>
+            </div>
+          </div>
+          <div style={{ marginTop: 8, fontSize: 12, color: C.textSub, lineHeight: 1.5 }}>
+            {breakevenLines(pf, threshold).map((l) => <div key={l}>{l}</div>)}
+            <div style={{ color: C.textMuted }}>
+              Loan: {Math.round(pf.financing.loan_to_cost * 100)}% of cost at {(pf.financing.interest_rate * 100).toFixed(2).replace(/\.?0+$/, "")}%,
+              {" "}{pf.financing.build_months}-month build after {pf.financing.entitlement_months} months of approvals.
+            </div>
+          </div>
+        </>
+      ) : (
+        <div style={{ color: C.textMuted, fontSize: 12 }}>
+          {result?.problem || "Enter gross SF and hard cost, plus NOI and cap rate (hold) or a sale price (sell), to see the numbers."}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ProspectSection() {
+  const [saved, setSaved] = useState([]);
+  const [query, setQuery] = useState("");
+  const [lookup, setLookup] = useState(null);       // { loading, error, features }
+  const [draft, setDraft] = useState(null);
+  const [calc, setCalc] = useState(null);
+  const [busy, setBusy] = useState("");             // "suggest" | "save"
+  const [message, setMessage] = useState("");
+
+  const loadSaved = () => api("/prospect/saved").then((d) => setSaved(Array.isArray(d) ? d : [])).catch(() => {});
+  useEffect(() => { loadSaved(); }, []);
+
+  const financing = (d) => ({
+    ...(pfNum(d.rate) != null ? { interest_rate: pfNum(d.rate) / 100 } : {}),
+    ...(pfNum(d.ltc) != null ? { loan_to_cost: pfNum(d.ltc) / 100 } : {}),
+  });
+
+  // Recalculate shortly after any change.
+  const calcKey = draft ? JSON.stringify([draft.price, draft.rate, draft.ltc, draft.scenarios]) : "";
+  useEffect(() => {
+    if (!draft || pfNum(draft.price) == null || !draft.scenarios.length) { setCalc(null); return undefined; }
+    let live = true;
+    const t = setTimeout(() => {
+      apiSend("/prospect/calculate", "POST", { price: pfNum(draft.price), financing: financing(draft), scenarios: pfToApi(draft.scenarios) })
+        .then((d) => { if (live) { setCalc(d); setMessage(""); } })
+        .catch((e) => { if (live) setMessage(e.message); });
+    }, 350);
+    return () => { live = false; clearTimeout(t); };
+  }, [calcKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const find = async () => {
+    const q = query.trim();
+    if (q.length < 3) return;
+    setLookup({ loading: true });
+    try {
+      const d = await api(`/projects/home/parcels/lookup?q=${encodeURIComponent(q)}`);
+      setLookup({ features: d.features || [] });
+    } catch (e) { setLookup({ error: e.message || "lookup failed" }); }
+  };
+  const start = (d) => { setDraft(d); setCalc(null); setMessage(""); setLookup(null); };
+  const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
+  const setScenario = (i, sc) => set({ scenarios: draft.scenarios.map((x, j) => (j === i ? sc : x)) });
+
+  const suggest = async () => {
+    setBusy("suggest"); setMessage("");
+    try {
+      const body = { parcel: draft.parcel, financing: financing(draft), ...(pfNum(draft.price) ? { price: pfNum(draft.price) } : {}) };
+      const d = await apiSend("/prospect/suggest", "POST", body);
+      const a = d.analysis || {};
+      set({
+        price: d.price, summary: a.summary || "", zoning: a.zoning || null,
+        scenarios: (a.scenarios || []).map((s) => ({
+          name: s.name || "", use_type: s.use_type || "", description: s.description || "",
+          zoning_fit: s.zoning_fit || "by_right", zoning_notes: s.zoning_notes || "", assumptions: s.assumptions || {},
+        })),
+      });
+    } catch (e) { setMessage(e.message); } finally { setBusy(""); }
+  };
+  const save = async () => {
+    setBusy("save"); setMessage("");
+    try {
+      const { id, name, tms, ...data } = draft;
+      const body = { name: name.trim() || "Untitled property", tms: tms || "", data: { ...data, price: pfNum(draft.price) } };
+      const row = await apiSend(id ? `/prospect/saved/${id}` : "/prospect/saved", id ? "PUT" : "POST", body);
+      set({ id: row.id });
+      setMessage("Saved.");
+      loadSaved();
+    } catch (e) { setMessage(e.message); } finally { setBusy(""); }
+  };
+  const remove = async (row) => {
+    if (!window.confirm(`Delete the pro forma for ${row.name}?`)) return;
+    await apiSend(`/prospect/saved/${row.id}`, "DELETE").catch(() => {});
+    if (draft?.id === row.id) setDraft(null);
+    loadSaved();
+  };
+  const open = (row) => start({ rate: "", ltc: "", summary: "", zoning: null, parcel: null, scenarios: [], ...row.data, id: row.id, name: row.name, tms: row.tms });
+
+  const p = draft?.parcel;
+  const box = { background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: 14, marginBottom: 16 };
+  return (
+    <section>
+      <div style={{ color: C.textSub, fontSize: 13, marginBottom: 14 }}>
+        Price a property you're considering: find it, enter what you'd pay and your loan terms, then let the AI suggest
+        scenarios or type in your own. Numbers update as you edit. Saved pro formas are private to you.
+      </div>
+
+      {!draft && (
+        <>
+          <div style={box}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <input type="search" aria-label="Find a property" placeholder="Address, owner or parcel ID (Charleston County)"
+                value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") find(); }}
+                style={{ ...adminInput, flex: "1 1 260px", width: "auto" }} />
+              <button style={adminBtn(true)} onClick={find} disabled={query.trim().length < 3}>Find property</button>
+              <button style={adminBtn(false)} onClick={() => start({ id: null, name: "", tms: "", parcel: null, price: "", rate: "", ltc: "", summary: "", zoning: null, scenarios: [{ ...BLANK_SCENARIO }] })}>
+                Start without a parcel
+              </button>
+            </div>
+            {lookup && (
+              <div style={{ marginTop: 10, fontSize: 13 }}>
+                {lookup.loading ? <div style={{ color: C.textMuted }}>Looking up…</div>
+                  : lookup.error ? <div style={{ color: C.textMuted }}>Couldn't reach the county ({lookup.error}).</div>
+                  : lookup.features.length === 0 ? <div style={{ color: C.textMuted }}>No county parcel matches. Try the street number and name (“612 King”), the owner, or the parcel ID.</div>
+                  : lookup.features.map((f) => {
+                    const fp = f.properties;
+                    return (
+                      <div key={fp.TMS} style={{ padding: "8px 0", borderTop: `1px solid ${C.border}`, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                        <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                          <div style={{ color: C.text, fontWeight: 600 }}>{[fp.HOUSE, fp.STREET].filter(Boolean).join(" ") || "No street address"}{fp.CITY ? `, ${fp.CITY}` : ""}</div>
+                          <div style={{ color: C.textMuted, fontSize: 12 }}>
+                            {fp.OWNER_LABEL || fp.OWNER} · {fp.USE} · {fp.GISACRES ? `${Number(fp.GISACRES).toFixed(2)} ac` : ""}
+                            {fp.LAND_APPR ? ` · land ${fmt$(fp.LAND_APPR)}` : " · not assessed"} · parcel {fp.TMS}
+                          </div>
+                        </div>
+                        <button style={adminBtn(true)} onClick={() => start(prospectFromParcel(fp))}>Start pro forma</button>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+          <div style={box}>
+            <div style={{ fontWeight: 700, color: C.text, fontSize: 15, marginBottom: 6 }}>Your saved pro formas</div>
+            {saved.length === 0 ? <div style={{ color: C.textMuted, fontSize: 13 }}>None yet.</div> : saved.map((r) => (
+              <div key={r.id} style={{ padding: "8px 0", borderTop: `1px solid ${C.border}`, display: "flex", gap: 10, alignItems: "baseline", flexWrap: "wrap" }}>
+                <button style={{ ...homeLinkBtn, fontSize: 13, fontWeight: 600 }} onClick={() => open(r)}>{r.name}</button>
+                <span style={{ color: C.textMuted, fontSize: 12 }}>
+                  {r.price ? `${fmt$(r.price)} · ` : ""}{(r.data?.scenarios || []).length} scenario{(r.data?.scenarios || []).length === 1 ? "" : "s"}
+                  {r.updated_at ? ` · ${fmtDate(r.updated_at)}` : ""}
+                </span>
+                <button style={{ ...homeLinkBtn, fontSize: 12, color: C.orange, marginLeft: "auto" }} onClick={() => remove(r)}>Delete</button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {draft && (
+        <div>
+          <button style={{ ...homeLinkBtn, fontSize: 12, marginBottom: 10 }} onClick={() => setDraft(null)}>← All pro formas</button>
+          <div style={box}>
+            <label style={adminLabel}>Property
+              <input style={{ ...adminInput, fontSize: 15, fontWeight: 700 }} value={draft.name} placeholder="Name or address" onChange={(e) => set({ name: e.target.value })} />
+            </label>
+            {p && (
+              <div style={{ color: C.textSub, fontSize: 12, margin: "8px 0 0", lineHeight: 1.6 }}>
+                {p.OWNER_LABEL || p.OWNER}{p.USE ? ` · ${p.USE}` : ""}{p.GISACRES ? ` · ${Number(p.GISACRES).toFixed(2)} ac` : ""} · parcel {p.TMS}
+                <br />
+                County assessment: land {p.LAND_APPR ? fmt$(p.LAND_APPR) : "not assessed"}{p.IMP_APPR ? `, buildings ${fmt$(p.IMP_APPR)}` : ""}
+                {Number(p.SALE_PRICE) >= 50000 && p.SALE_DATE ? ` · last sold for ${fmt$(p.SALE_PRICE)} on ${fmtDate(`${p.SALE_DATE}T12:00:00`)}` : ""}
+                {zoningSummary(draft.zoning) ? <><br />🏛 {zoningSummary(draft.zoning)}</> : null}
+              </div>
+            )}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(190px, 100%), 1fr))", gap: 10, marginTop: 12 }}>
+              <label style={adminLabel}>Price you'd pay ($)
+                <input style={adminInput} inputMode="decimal" value={draft.price == null ? "" : Number(draft.price) ? Number(draft.price).toLocaleString() : draft.price}
+                  onChange={(e) => set({ price: e.target.value.replace(/[^\d.]/g, "") })} />
+              </label>
+              <label style={adminLabel}>Loan rate % (default 7.5)
+                <input style={adminInput} inputMode="decimal" value={draft.rate} placeholder="7.5" onChange={(e) => set({ rate: e.target.value })} />
+              </label>
+              <label style={adminLabel}>Loan-to-cost % (default 65)
+                <input style={adminInput} inputMode="decimal" value={draft.ltc} placeholder="65" onChange={(e) => set({ ltc: e.target.value })} />
+              </label>
+            </div>
+            {draft.summary && <p style={{ margin: "12px 0 0", color: C.text, fontSize: 13, lineHeight: 1.6 }}>{draft.summary}</p>}
+          </div>
+
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
+            {p && (
+              <button style={adminBtn(true)} onClick={suggest} disabled={!!busy}
+                title="Reads the zoning, any project filed with the City and the owner notes. Replaces the scenarios below.">
+                {busy === "suggest" ? "Thinking… (10–20 s)" : "✨ Suggest scenarios with AI"}
+              </button>
+            )}
+            <button style={adminBtn(!p)} onClick={() => set({ scenarios: [...draft.scenarios, { ...BLANK_SCENARIO, assumptions: { exit: "hold" } }] })} disabled={draft.scenarios.length >= 8}>
+              + Add scenario
+            </button>
+            <button style={adminBtn(false)} onClick={save} disabled={!!busy}>{busy === "save" ? "Saving…" : draft.id ? "Save changes" : "Save"}</button>
+            {message && <span role="status" style={{ fontSize: 12, color: message === "Saved." ? "#22c55e" : "#ef4444" }}>{message}</span>}
+          </div>
+
+          {draft.scenarios.map((sc, i) => (
+            <ProspectScenario key={i} s={sc} result={calc?.scenarios?.[i]} threshold={calc?.pencil_threshold}
+              isBest={!!sc.name && calc?.recommended_scenario === sc.name && draft.scenarios.length > 1}
+              onChange={(next) => setScenario(i, next)}
+              onRemove={() => set({ scenarios: draft.scenarios.filter((_, j) => j !== i) })} />
+          ))}
+          <div style={{ color: C.textMuted, fontSize: 11 }}>
+            A starting point, not an appraisal. Profit on cost of {Math.round((calc?.pencil_threshold || 0.15) * 100)}% or more is shown in green.
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function LandingTab({
   parcels, parcelsLoading, bids, hiddenBids, bidsLoading, analyses, analysisStatus, analysisErrors = {}, onAnalyze,
   bondingCapacity, onEditProfile, onSave, savedIds, dismissedIds, onDismiss, onRestore,
@@ -5439,6 +5746,7 @@ function LandingTab({
   const tabs = [
     { id: "developer", label: "Developers", sub: "Underutilized parcels", count: parcelsLoading ? null : allParcels.length - builtCount, accent: "#22c55e" },
     { id: "gc",        label: "General Contractors", sub: "Pipeline & open bids", count: null, accent: C.sky },
+    { id: "proforma",  label: "Pro forma", sub: "Price a prospective property", count: null, accent: C.orange },
   ];
 
   const selectStyle = {
@@ -5666,7 +5974,7 @@ function LandingTab({
         })}
       </div>
 
-      {view === "developer" ? (
+      {view === "proforma" ? <ProspectSection /> : view === "developer" ? (
         <LandingSection
           key="developer"
           blurb="Commercial parcels where land value outweighs improvements, highest opportunity first. Ideal use, project size and profit on cost are AI estimates; treat them as a starting point, not an appraisal."
