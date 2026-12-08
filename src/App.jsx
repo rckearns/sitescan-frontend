@@ -2502,16 +2502,31 @@ function SaveContractorButton({ contractor }) {
 }
 
 // Trade contractors who've pulled permits on this GC's jobs, grouped by trade.
+const GC_SUBS_SHOWN = 5;
+
 function GcSubs({ gcKey, onOpen }) {
-  const { data, failed } = useApiGet(gcKey ? `/directory/trades/contractor/subs?key=${encodeURIComponent(gcKey)}` : null,
+  // Every sub the server finds (it returned the top 15 per trade and this list showed 5 of them,
+  // with primarily residential subs left out and no way to see either).
+  const [showResidential, setShowResidential] = useState(false);
+  const [expanded, setExpanded] = useState({});     // trade -> show every sub
+  const { data, failed } = useApiGet(
+    gcKey ? `/directory/trades/contractor/subs?key=${encodeURIComponent(gcKey)}&per_trade=1000${showResidential ? "&include_residential=true" : ""}` : null,
     (d) => !!d?.trades);
   const trades = Object.entries(data?.trades || {});
+  const hiddenResidential = trades.reduce((n, [, t]) => n + (t.hidden_residential || 0), 0);
   return (
     <div style={{ marginTop: 18, borderTop: `1px solid ${C.border}`, paddingTop: 12 }}>
       <div style={{ fontWeight: 700, color: C.text, fontSize: 14, marginBottom: 4 }}>Subs on their jobs</div>
       <div style={{ color: C.textMuted, fontSize: 11, marginBottom: 8 }}>
-        Trade permits on the same parcel within two years of their building permits. City of Charleston only.
+        Trade permits on the same parcel within two years of their building permits. City of Charleston only,
+        so a sub they used elsewhere, or on a permit filed under a different parcel, won't appear.
       </div>
+      {(hiddenResidential > 0 || showResidential) && (
+        <label style={{ color: C.textSub, fontSize: 12, display: "flex", gap: 5, alignItems: "center", cursor: "pointer", marginBottom: 8 }}>
+          <input type="checkbox" checked={showResidential} onChange={(e) => setShowResidential(e.target.checked)} />
+          Show residential subs{!showResidential && hiddenResidential ? ` (${hiddenResidential} hidden)` : ""}
+        </label>
+      )}
       {failed ? (
         <div style={{ color: C.textMuted, fontSize: 12 }}>Couldn't load subs.</div>
       ) : !data ? (
@@ -2523,7 +2538,12 @@ function GcSubs({ gcKey, onOpen }) {
           {trades.map(([trade, t]) => (
             <div key={trade}>
               <div style={{ fontSize: 10, letterSpacing: 1, textTransform: "uppercase", color: C.textMuted, fontFamily: "'Space Mono', monospace", marginBottom: 4 }}>{t.label}</div>
-              {t.subs.slice(0, 5).map((sub) => (
+              {t.subs.length === 0 && (
+                <div style={{ color: C.textMuted, fontSize: 12 }}>
+                  {t.hidden_residential} residential sub{t.hidden_residential === 1 ? "" : "s"} hidden
+                </div>
+              )}
+              {(expanded[trade] ? t.subs : t.subs.slice(0, GC_SUBS_SHOWN)).map((sub) => (
                 <div key={sub.key} style={{ marginBottom: 5 }}>
                   <button style={{ ...homeLinkBtn, display: "block", fontSize: 12, textAlign: "left" }}
                     onClick={() => onOpen({ key: sub.key, name: sub.name, kind: "sub", specialty: t.label })}>
@@ -2537,6 +2557,11 @@ function GcSubs({ gcKey, onOpen }) {
                   )}
                 </div>
               ))}
+              {!expanded[trade] && t.subs.length > GC_SUBS_SHOWN && (
+                <button style={{ ...homeLinkBtn, fontSize: 12 }} onClick={() => setExpanded((m) => ({ ...m, [trade]: true }))}>
+                  Show all {t.subs.length}
+                </button>
+              )}
             </div>
           ))}
         </div>
