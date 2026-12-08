@@ -5807,6 +5807,9 @@ export default function SiteScanApp() {
   };
 
   const loadParcelOpportunities = async () => {
+    // Every saved estimate in one request, started alongside the parcel list (it was ~30
+    // requests of 150 parcels, sent one by one after the list, so estimates trickled in).
+    const allAnalyses = api("/analyze/parcels/cached").catch(() => null);
     try {
       // Charleston County commercial + vacant-commercial parcels, ranked by the backend.
       // Falls back to the older city-layer query if the backend hasn't deployed yet.
@@ -5819,7 +5822,7 @@ export default function SiteScanApp() {
         .map(parcelToProject);
       setParcelOpportunities(opps);
       setParcelsLoading(false);
-      loadParcelAnalyses(opps);
+      loadParcelAnalyses(opps, await allAnalyses);
       return;
     } catch (e) { /* supplementary data — fail silently */ }
     setParcelsLoading(false);
@@ -5847,7 +5850,12 @@ export default function SiteScanApp() {
 
   // Show stored analyses for every parcel. New estimates come from the backend's
   // nightly job or the per-card "Estimate" button; the browser doesn't queue any.
-  const loadParcelAnalyses = async (opps) => {
+  const loadParcelAnalyses = async (opps, all) => {
+    if (all && typeof all.analyses === "object") {
+      setParcelAnalyses((a) => ({ ...all.analyses, ...a }));
+      return;
+    }
+    // Older backend: look the parcels up in batches.
     const tmsList = opps.map((p) => p.external_id).filter(Boolean);
     const cached = {};
     for (let i = 0; i < tmsList.length; i += 150) {
