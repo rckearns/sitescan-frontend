@@ -3835,6 +3835,82 @@ function CostDetail({ pf, defaultOpen = false }) {
   );
 }
 
+// Step by step, with this scenario's numbers: cost, value, profit, profit on cost.
+function ProfitMath({ pf, threshold = 0.15, landLabel = "Land" }) {
+  if (!pf || pf.profit_on_cost == null) return null;
+  const f = pf.financing || {};
+  const pct = (x, d = 1) => `${Math.round(x * 100 * 10 ** d) / 10 ** d}%`;
+  const money = (v) => (v < 0 ? `-${fmt$(-v)}` : fmt$(v));
+  const row = { display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", gap: "0 14px", padding: "4px 0", fontSize: 12, alignItems: "baseline" };
+  const num = { fontFamily: "'Space Mono', monospace", textAlign: "right", whiteSpace: "nowrap", color: C.text };
+  const line = (label, how, value, opts = {}) => (
+    <div style={{ ...row, ...(opts.total ? { borderTop: `1px solid ${C.border}`, marginTop: 3, paddingTop: 6, fontWeight: 700 } : {}) }}>
+      <span style={{ color: opts.total ? C.text : C.textSub }}>
+        {label}{how ? <span style={{ color: C.textMuted, fontWeight: 400 }}> · {how}</span> : null}
+      </span>
+      <span style={{ ...num, ...(opts.color ? { color: opts.color } : {}) }}>{value}</span>
+    </div>
+  );
+  const step = (n, title) => (
+    <div style={{ fontSize: 10, letterSpacing: ".07em", textTransform: "uppercase", color: C.textMuted, margin: "10px 0 2px" }}>{n}. {title}</div>
+  );
+  const sell = pf.exit === "sell";
+  const hardHow = pf.gross_sf && pf.hard_cost_psf ? `${pf.gross_sf.toLocaleString()} SF × $${Math.round(pf.hard_cost_psf)}/SF` : "gross SF × hard cost per SF";
+  const softHow = pf.soft_cost_pct != null ? `${pct(pf.soft_cost_pct)} of hard costs` : "soft % × hard costs";
+  const draw = f.avg_draw ?? 0.55;
+  const fee = f.loan_fee_pct ?? 0.01;
+  return (
+    <details style={{ marginTop: 8 }}>
+      <summary style={{ cursor: "pointer", fontSize: 12, color: C.sky }}>How profit on cost is calculated</summary>
+      <div style={{ background: C.bg, borderRadius: 8, padding: "2px 12px 12px", marginTop: 6 }}>
+        {step(1, "Total cost: everything spent to buy and build")}
+        {line(landLabel, null, fmt$(pf.land_cost))}
+        {line("Hard costs", hardHow, fmt$(pf.estimated_hard_cost))}
+        {line("Soft costs", softHow, fmt$(pf.soft_costs))}
+        {line("Financing", "construction loan interest and fee, see step 4", fmt$(pf.financing_cost))}
+        {line("Total cost", null, fmt$(pf.total_development_cost), { total: true })}
+
+        {step(2, sell ? "Net sales: what the finished units bring in" : "Value at exit: what the finished building is worth")}
+        {sell ? (
+          <>
+            {line("Gross sales", pf.saleable_sf && pf.sale_price_psf ? `${pf.saleable_sf.toLocaleString()} saleable SF × $${pf.sale_price_psf.toLocaleString()}/SF` : null, fmt$(pf.gross_sales))}
+            {line("Less selling costs", pf.selling_cost_pct != null ? `${pct(pf.selling_cost_pct)} for commissions and closing` : null, `-${fmt$(pf.gross_sales - pf.projected_value)}`)}
+            {line("Net sales", null, fmt$(pf.projected_value), { total: true })}
+          </>
+        ) : (
+          <>
+            {line("Stabilized NOI", "yearly income after operating expenses, once leased up", fmt$(pf.stabilized_noi))}
+            {line("Divided by exit cap rate", "the yield a buyer would accept", `${pf.cap_rate}%`)}
+            {line("Value at exit", `${fmt$(pf.stabilized_noi)} ÷ ${pf.cap_rate}%`, fmt$(pf.projected_value), { total: true })}
+          </>
+        )}
+
+        {step(3, "Profit and profit on cost")}
+        {line("Profit", `${sell ? "net sales" : "value"} − total cost = ${fmt$(pf.projected_value)} − ${fmt$(pf.total_development_cost)}`, money(pf.profit))}
+        {line("Profit on cost", `profit ÷ total cost = ${money(pf.profit)} ÷ ${fmt$(pf.total_development_cost)}`, pct(pf.profit_on_cost),
+          { total: true, color: pf.pencils ? "#22c55e" : "#ef4444" })}
+        <div style={{ fontSize: 12, color: C.textSub, marginTop: 6, lineHeight: 1.5 }}>
+          {pf.pencils ? "Clears" : "Falls short of"} the {pct(threshold, 0)} target used here: the margin a developer typically needs
+          for the risk of a ground-up project. It is a one-time margin on everything spent, not a yearly return, and it doesn't
+          depend on how much of the cost is borrowed beyond the interest in step 4.
+          {!sell && pf.yield_on_cost != null ? ` Yield on cost (NOI ÷ total cost) is ${pf.yield_on_cost}%, against a ${pf.cap_rate}% exit cap rate; the gap between the two is where the profit comes from.` : ""}
+        </div>
+
+        {step(4, "How financing is estimated")}
+        <div style={{ fontSize: 12, color: C.textSub, lineHeight: 1.6 }}>
+          A construction loan covers {pct(f.loan_to_cost ?? 0.65, 0)} of cost at {pct(f.interest_rate ?? 0.075, 2)} interest.
+          Over the {f.build_months}-month build about {pct(draw, 0)} of it is outstanding on average, plus a {pct(fee, 1)} loan fee.
+          The land share is borrowed from day one, so it also carries interest through the {f.entitlement_months} months of
+          approvals before construction starts.
+          {f.on_construction != null && f.on_land != null
+            ? ` Here that is ${fmt$(f.on_construction)} on hard and soft costs and ${fmt$(f.on_land)} on the land.` : ""}
+          {" "}The equity share of cost isn't charged a return.
+        </div>
+      </div>
+    </details>
+  );
+}
+
 // Reloads the Home parcel list after an admin changes a parcel's notes.
 const ParcelListContext = createContext(null);
 
@@ -4172,6 +4248,7 @@ function AnalysisModal({ state, parcel, onClose, onRerun, onProForma }) {
                         )}
                       </div>
                       <CostDetail pf={pf} />
+                      <ProfitMath pf={pf} threshold={data.pencil_threshold} landLabel={data.land_basis_source === "sale" ? "Land (price paid)" : "Land"} />
                       {breakevenLines(pf, data.pencil_threshold).map((line, k) => (
                         <div key={k} style={{ marginTop: 8, fontSize: 12, color: k === 0 ? C.text : C.textMuted, lineHeight: 1.5 }}>
                           {k === 0 ? "⚖ " : ""}{line}
@@ -5545,6 +5622,7 @@ function ProspectScenario({ s, result, isBest, threshold, onChange, onRemove }) 
             </div>
           </div>
           <CostDetail pf={pf} />
+          <ProfitMath pf={pf} threshold={threshold} landLabel="Land (your price)" />
           <div style={{ marginTop: 8, fontSize: 12, color: C.textSub, lineHeight: 1.5 }}>
             {breakevenLines(pf, threshold).map((l) => <div key={l}>{l}</div>)}
             <div style={{ color: C.textMuted }}>
