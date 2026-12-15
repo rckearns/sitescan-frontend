@@ -5668,6 +5668,103 @@ function RenovationLeadForm({ lead, onDone }) {
   );
 }
 
+const LEAD_FIELDS = ["title", "address", "city", "square_feet", "value", "status", "expected_date", "owner", "tenant", "broker", "source", "source_url", "notes"];
+const MAX_REPORT_MB = 20;
+
+// Read a broker's quarterly market report (link, PDF or pasted text) into candidate jobs,
+// then add the ones the admin keeps. Nothing is saved until "Add selected".
+function RenovationImport({ onDone }) {
+  const [url, setUrl] = useState("");
+  const [file, setFile] = useState(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState("");            // "read" | "add"
+  const [error, setError] = useState("");
+  const [result, setResult] = useState(null);      // { source, candidates }
+  const [picked, setPicked] = useState({});        // index -> keep
+
+  const toBase64 = (f) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+    reader.onerror = () => reject(new Error("Couldn't read that file."));
+    reader.readAsDataURL(f);
+  });
+  const read = async () => {
+    setBusy("read"); setError(""); setResult(null);
+    try {
+      if (file && file.size > MAX_REPORT_MB * 1024 * 1024) throw new Error(`That PDF is over ${MAX_REPORT_MB} MB.`);
+      const body = file ? { pdf_base64: await toBase64(file) } : url.trim() ? { url: url.trim() } : { text };
+      const d = await apiSend("/renovations/import", "POST", body);
+      setResult(d);
+      setPicked(Object.fromEntries(d.candidates.map((c, i) => [i, !c.already_added])));
+    } catch (e) { setError(e.message); } finally { setBusy(""); }
+  };
+  const chosen = result ? result.candidates.filter((_, i) => picked[i]) : [];
+  const add = async () => {
+    setBusy("add"); setError("");
+    try {
+      const jobs = chosen.map((c) => Object.fromEntries(LEAD_FIELDS.filter((k) => c[k] != null && c[k] !== "").map((k) => [k, c[k]])));
+      await apiSend("/renovations/manual/batch", "POST", { jobs });
+      onDone(true);
+    } catch (e) { setError(e.message); } finally { setBusy(""); }
+  };
+  const ready = !!(file || url.trim() || text.trim().length > 100);
+  return (
+    <div style={{ margin: "0 0 14px", padding: 14, border: `1px solid ${C.sky}55`, borderRadius: 10, background: `${C.sky}0a` }}>
+      <div style={{ fontWeight: 700, color: C.text, fontSize: 14, marginBottom: 2 }}>Import a broker's market report</div>
+      <div style={{ color: C.textMuted, fontSize: 11, marginBottom: 12 }}>
+        Give a quarterly report from CBRE, Avison Young, Colliers, Lee & Associates or similar. The AI lists the leases, move-outs and
+        available space it names; you choose which to add. Nothing is saved until you add them.
+      </div>
+      {!result && (
+        <>
+          <label style={adminLabel}>Link to the report (PDF or web page)
+            <input style={adminInput} value={url} placeholder="https://…" onChange={(e) => { setUrl(e.target.value); setFile(null); }} />
+          </label>
+          <label style={{ ...adminLabel, marginTop: 10 }}>Or upload the PDF
+            <input type="file" accept="application/pdf,.pdf" style={{ ...adminInput, padding: 6 }}
+              onChange={(e) => { setFile(e.target.files?.[0] || null); if (e.target.files?.[0]) setUrl(""); }} />
+          </label>
+          <details style={{ marginTop: 10 }}>
+            <summary style={{ cursor: "pointer", fontSize: 12, color: C.sky }}>Or paste the report's text</summary>
+            <textarea rows={6} aria-label="Report text" style={{ ...adminInput, resize: "vertical", marginTop: 6 }} value={text} onChange={(e) => setText(e.target.value)} />
+          </details>
+        </>
+      )}
+      {result && (
+        <div>
+          <div style={{ color: C.text, fontSize: 13, marginBottom: 8 }}>
+            {result.candidates.length === 0 ? "The report names no specific properties to track."
+              : <>Found <strong>{result.candidates.length}</strong> in {result.source || "the report"}. Untick any you don't want.</>}
+          </div>
+          {result.candidates.map((c, i) => (
+            <label key={i} style={{ display: "flex", gap: 10, padding: "8px 0", borderTop: `1px solid ${C.border}`, cursor: "pointer", alignItems: "flex-start" }}>
+              <input type="checkbox" checked={!!picked[i]} onChange={(e) => setPicked((m) => ({ ...m, [i]: e.target.checked }))} style={{ marginTop: 3 }} />
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ color: C.text, fontWeight: 600, fontSize: 13 }}>{c.title}</span>
+                {c.already_added && <span style={{ fontSize: 10, color: C.orange, marginLeft: 8 }}>ALREADY ADDED</span>}
+                <span style={{ display: "block", color: C.textSub, fontSize: 12, marginTop: 2 }}>
+                  {[c.status, c.city, c.square_feet ? `${Number(c.square_feet).toLocaleString()} SF` : "", c.tenant ? `Tenant: ${c.tenant}` : "",
+                    c.owner ? `Owner: ${c.owner}` : "", c.expected_date ? `Expected ${fmtDate(`${c.expected_date}T12:00:00`)}` : ""].filter(Boolean).join(" · ")}
+                </span>
+                {c.notes && <span style={{ display: "block", color: C.textSub, fontSize: 12, marginTop: 2 }}>{c.notes}</span>}
+                {c.quote && <span style={{ display: "block", color: C.textMuted, fontSize: 11, marginTop: 2, fontStyle: "italic" }}>“{c.quote}”</span>}
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+      {error && <div role="alert" style={{ color: "#ef4444", fontSize: 12, margin: "8px 0 0" }}>{error}</div>}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+        {!result
+          ? <button style={adminBtn(true)} onClick={read} disabled={!!busy || !ready}>{busy === "read" ? "Reading… (up to a minute)" : "Read report"}</button>
+          : <button style={adminBtn(true)} onClick={add} disabled={!!busy || chosen.length === 0}>{busy === "add" ? "Adding…" : `Add ${chosen.length} selected`}</button>}
+        {result && <button style={adminBtn(false)} onClick={() => { setResult(null); setError(""); }} disabled={!!busy}>Read another</button>}
+        <button style={adminBtn(false)} onClick={() => onDone(false)} disabled={!!busy}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 function RenovationCard({ item: it, isAdmin, onChanged }) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState(null);
@@ -5769,6 +5866,7 @@ function RenovationsSection() {
   const [showHidden, setShowHidden] = useState(false);
   const [showRules, setShowRules] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const { data, loading, failed } = useApiGet(
@@ -5797,6 +5895,7 @@ function RenovationsSection() {
             <button key={id} aria-pressed={kind === id} style={chipStyle(kind === id, C.sky)} onClick={() => setKind(id)}>{label}</button>
           ))}
           {isAdmin && <button style={chipStyle(adding, "#22c55e")} aria-expanded={adding} onClick={() => setAdding((v) => !v)}>＋ Add a job</button>}
+          {isAdmin && <button style={chipStyle(importing, "#22c55e")} aria-expanded={importing} onClick={() => setImporting((v) => !v)}>⬆ Import a broker report</button>}
           {isAdmin && <button style={chipStyle(showRules, C.orange)} aria-expanded={showRules} onClick={() => setShowRules((v) => !v)}>⚙ Edit rules</button>}
           {isAdmin && shownData.hidden_count > 0 && (
             <button style={{ ...homeLinkBtn, fontSize: 12 }} onClick={() => setShowHidden((v) => !v)}>
@@ -5805,6 +5904,7 @@ function RenovationsSection() {
           )}
         </div>
       )}
+      {isAdmin && importing && <RenovationImport onDone={(changed) => { setImporting(false); if (changed) reload(); }} />}
       {isAdmin && adding && <RenovationLeadForm onDone={(changed) => { setAdding(false); if (changed) reload(); }} />}
       {isAdmin && showRules && shownData && <RenovationRules key={JSON.stringify(shownData.rules)} data={shownData} onSaved={() => { setShowRules(false); reload(); }} />}
       {loading && !shownData ? <div style={{ textAlign: "center", padding: 40 }}><div style={styles.spinner} /></div>
