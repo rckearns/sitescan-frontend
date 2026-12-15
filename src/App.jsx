@@ -4818,7 +4818,7 @@ function readHomePrefs() {
     hoodFilter: typeof o.hoodFilter === "string" ? o.hoodFilter : "",
     fitsBonding: o.fitsBonding === true,
     devLayout: o.devLayout === "map" ? "map" : "list",
-    gcSub: o.gcSub === "bids" ? "bids" : "pipeline",
+    gcSub: o.gcSub === "bids" || o.gcSub === "renovations" ? o.gcSub : "pipeline",
     showBuilt: o.showBuilt === true,
   };
 }
@@ -5524,6 +5524,223 @@ function PipelineCard({ project: p, onSavedChange }) {
         </div>
       )}
     </div>
+  );
+}
+
+// ─── COMMERCIAL RENOVATIONS (under General Contractors) ──────────────────────
+// Alteration, addition and upfit jobs from City permits and the GC pipeline. Admins can
+// change the rules that decide what's listed, and edit or hide each entry.
+
+const listText = (arr) => (arr || []).join(", ");
+const textList = (t) => String(t || "").split(",").map((x) => x.trim()).filter(Boolean);
+
+function RenovationRules({ data, onSaved }) {
+  const r = data.rules;
+  const [form, setForm] = useState(() => ({
+    min_value: String(r.min_value), max_age_days: String(r.max_age_days), permit_types: r.permit_types, work_classes: r.work_classes,
+    include_pipeline: r.include_pipeline, keywords: listText(r.keywords), exclude_keywords: listText(r.exclude_keywords),
+  }));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const toggle = (k, v) => set(k, form[k].includes(v) ? form[k].filter((x) => x !== v) : [...form[k], v]);
+  const save = async () => {
+    setBusy(true); setError("");
+    try {
+      await apiSend("/renovations/rules", "PUT", {
+        min_value: pfNum(form.min_value) ?? 0, max_age_days: Math.round(pfNum(form.max_age_days) ?? 730),
+        permit_types: form.permit_types, work_classes: form.work_classes, include_pipeline: form.include_pipeline,
+        keywords: textList(form.keywords), exclude_keywords: textList(form.exclude_keywords),
+      });
+      onSaved();
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  const reset = async () => {
+    if (!window.confirm("Put the rules back to the defaults?")) return;
+    setBusy(true); setError("");
+    try { await apiSend("/renovations/rules", "DELETE"); onSaved(); } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div style={{ margin: "0 0 14px", padding: 14, border: `1px solid ${C.sky}55`, borderRadius: 10, background: `${C.sky}0a` }}>
+      <div style={{ fontWeight: 700, color: C.text, fontSize: 14, marginBottom: 2 }}>What counts as a commercial renovation</div>
+      <div style={{ color: C.textMuted, fontSize: 11, marginBottom: 12 }}>These rules apply to every user.</div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))", gap: 10, marginBottom: 12 }}>
+        <label style={adminLabel}>Minimum value ($)
+          <input style={adminInput} inputMode="decimal" value={form.min_value} onChange={(e) => set("min_value", e.target.value)} />
+        </label>
+        <label style={adminLabel}>Look back (days)
+          <input style={adminInput} inputMode="numeric" value={form.max_age_days} onChange={(e) => set("max_age_days", e.target.value)} />
+        </label>
+      </div>
+      <div style={adminLabel}>City permit types</div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+        {data.options.permit_types.map((t) => (
+          <button key={t} type="button" aria-pressed={form.permit_types.includes(t)} style={chipStyle(form.permit_types.includes(t), C.sky)} onClick={() => toggle("permit_types", t)}>{t}</button>
+        ))}
+      </div>
+      <div style={adminLabel}>Kind of work on the permit</div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+        {data.options.work_classes.map((t) => (
+          <button key={t} type="button" aria-pressed={form.work_classes.includes(t)} style={chipStyle(form.work_classes.includes(t), C.sky)} onClick={() => toggle("work_classes", t)}>{t}</button>
+        ))}
+      </div>
+      <label style={{ color: C.textSub, fontSize: 12, display: "flex", gap: 6, alignItems: "center", cursor: "pointer", marginBottom: 10 }}>
+        <input type="checkbox" checked={form.include_pipeline} onChange={(e) => set("include_pipeline", e.target.checked)} />
+        Include GC pipeline projects whose documents use one of these words
+      </label>
+      <label style={adminLabel}>Renovation words (comma-separated)
+        <textarea rows={2} style={{ ...adminInput, resize: "vertical" }} value={form.keywords} onChange={(e) => set("keywords", e.target.value)} />
+      </label>
+      <label style={{ ...adminLabel, marginTop: 8 }}>Leave out anything mentioning (comma-separated)
+        <input style={adminInput} value={form.exclude_keywords} placeholder="e.g. sign, tent" onChange={(e) => set("exclude_keywords", e.target.value)} />
+      </label>
+      {error && <div role="alert" style={{ color: "#ef4444", fontSize: 12, margin: "8px 0 0" }}>{error}</div>}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+        <button style={adminBtn(true)} onClick={save} disabled={busy}>{busy ? "Saving…" : "Save rules"}</button>
+        <button style={{ ...adminBtn(false), marginLeft: "auto", color: C.orange }} onClick={reset} disabled={busy}>Reset to defaults</button>
+      </div>
+    </div>
+  );
+}
+
+function RenovationCard({ item: it, isAdmin, onChanged }) {
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const base = it.original || it;
+  const startEdit = () => {
+    setForm({ title: it.edited && it.title !== base.title ? it.title : "", value: it.edited && it.value !== base.value ? String(it.value ?? "") : "",
+      status: it.edited && it.status !== base.status ? it.status : "", notes: it.notes || "", hidden: !!it.hidden });
+    setEditing(true); setError("");
+  };
+  const send = async (method, body) => {
+    setBusy(true); setError("");
+    try { await apiSend(`/renovations/items/${encodeURIComponent(it.key)}`, method, body); setEditing(false); onChanged(); }
+    catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  const save = () => send("PUT", { title: form.title.trim(), value: pfNum(form.value), status: form.status.trim(), notes: form.notes, hidden: form.hidden });
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const color = it.kind === "permit" ? C.orange : C.sky;
+  const meta = [
+    it.kind === "permit" ? `${it.permit_type} · ${it.work_class}` : `GC pipeline${it.stage ? ` · ${it.stage}` : ""}`,
+    it.owner, it.contractors?.length ? `Contractor: ${it.contractors.slice(0, 3).join(", ")}${it.contractors.length > 3 ? "…" : ""}` : "",
+    it.status && it.kind === "permit" ? it.status : "", it.permit_count > 1 ? `${it.permit_count} permits` : it.permit_number,
+    it.square_feet ? `${Number(it.square_feet).toLocaleString()} SF` : "",
+  ].filter(Boolean).join(" · ");
+  return (
+    <div style={{ ...styles.projectRow, borderLeft: `3px solid ${color}`, marginBottom: 6, opacity: it.hidden ? 0.55 : 1 }}>
+      <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={styles.projectTitle}>
+            {it.title}
+            {it.hidden && <span style={{ fontSize: 10, color: C.orange, marginLeft: 8 }}>HIDDEN</span>}
+            {it.edited && !it.hidden && <span style={{ fontSize: 10, color: C.textMuted, marginLeft: 8 }} title={it.updated_by ? `Edited by ${it.updated_by}` : "Edited"}>EDITED</span>}
+          </div>
+          <div style={{ ...styles.projectMeta, display: "flex", flexWrap: "wrap", columnGap: 12, rowGap: 2 }}>
+            {it.address && it.address !== it.title && <span style={{ color: C.text }}>{it.address}</span>}
+            {it.city && <span>{it.city}</span>}
+            {(it.last_date || it.date) && <span>{fmtDate(it.last_date || it.date)}</span>}
+            {it.source_url && <a href={it.source_url} target="_blank" rel="noopener noreferrer" style={{ color: C.blue }}>Source</a>}
+            {isAdmin && !editing && <button style={{ ...homeLinkBtn, fontSize: 11 }} onClick={startEdit} aria-label={`Edit ${it.title}`}>✎ Edit</button>}
+          </div>
+          <div style={{ color: C.textMuted, fontSize: 12, marginTop: 3 }}>{meta}</div>
+          {it.description && it.kind === "pipeline" && <div style={{ color: C.textSub, fontSize: 12, marginTop: 4, lineHeight: 1.5 }}>{it.description}</div>}
+          {it.notes && <div style={{ color: C.textSub, fontSize: 12, marginTop: 4, whiteSpace: "pre-wrap" }}>📝 {it.notes}</div>}
+        </div>
+        <div style={{ textAlign: "right", flexShrink: 0 }}>
+          <div style={{ fontSize: 9, letterSpacing: 1, textTransform: "uppercase", color: C.textMuted, fontFamily: "'Space Mono', monospace" }}>
+            {it.kind === "permit" ? "Permit value" : "Estimate"}
+          </div>
+          <div style={{ color: C.text, fontWeight: 700, fontSize: 14, fontFamily: "'JetBrains Mono', monospace", whiteSpace: "nowrap" }}>{it.value ? fmt$(it.value) : "—"}</div>
+        </div>
+      </div>
+      {editing && form && (
+        <div style={{ marginTop: 10, padding: 12, border: `1px solid ${C.sky}55`, borderRadius: 10, background: `${C.sky}0a` }}>
+          <div style={{ color: C.textMuted, fontSize: 11, marginBottom: 10 }}>Every user sees these changes. Leave a field blank to keep the {it.kind === "permit" ? "permit's" : "pipeline's"} own value.</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(200px, 100%), 1fr))", gap: 10, marginBottom: 10 }}>
+            <label style={adminLabel}>Name
+              <input style={adminInput} value={form.title} placeholder={base.title} onChange={(e) => set("title", e.target.value)} />
+            </label>
+            <label style={adminLabel}>Value ($)
+              <input style={adminInput} inputMode="decimal" value={form.value} placeholder={base.value ? String(Math.round(base.value)) : ""} onChange={(e) => set("value", e.target.value)} />
+            </label>
+            <label style={adminLabel}>Status
+              <input style={adminInput} value={form.status} placeholder={base.status} onChange={(e) => set("status", e.target.value)} />
+            </label>
+          </div>
+          <label style={adminLabel}>Notes
+            <textarea rows={3} style={{ ...adminInput, resize: "vertical" }} value={form.notes} onChange={(e) => set("notes", e.target.value)} />
+          </label>
+          <label style={{ color: C.textSub, fontSize: 12, display: "flex", gap: 6, alignItems: "center", cursor: "pointer", margin: "10px 0" }}>
+            <input type="checkbox" checked={form.hidden} onChange={(e) => set("hidden", e.target.checked)} />
+            Remove from the list (it doesn't belong here)
+          </label>
+          {error && <div role="alert" style={{ color: "#ef4444", fontSize: 12, marginBottom: 8 }}>{error}</div>}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button style={adminBtn(true)} onClick={save} disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+            <button style={adminBtn(false)} onClick={() => setEditing(false)} disabled={busy}>Cancel</button>
+            {it.edited && <button style={{ ...adminBtn(false), marginLeft: "auto", color: C.orange }} onClick={() => send("DELETE")} disabled={busy}>Undo all edits</button>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RenovationsSection() {
+  const isAdmin = useContext(AdminContext);
+  const [version, setVersion] = useState(0);
+  const [showHidden, setShowHidden] = useState(false);
+  const [showRules, setShowRules] = useState(false);
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState("");
+  const { data, loading, failed } = useApiGet(
+    `/renovations?include_hidden=${showHidden && isAdmin ? "true" : "false"}${version ? `&v=${version}` : ""}`, (d) => Array.isArray(d?.items));
+  const [last, setLast] = useState(null);
+  if (data && data !== last) setLast(data);
+  const shownData = data || last;          // keep the list on screen while it reloads after an edit
+  const reload = () => setVersion((v) => v + 1);
+  const q = query.trim().toLowerCase();
+  const items = (shownData?.items || []).filter((i) => (!kind || i.kind === kind)
+    && (!q || [i.title, i.address, i.owner, i.notes, i.permit_number, ...(i.contractors || [])].some((v) => (v || "").toLowerCase().includes(q))));
+  const r = shownData?.rules;
+  const total = items.reduce((sum, i) => sum + (i.value || 0), 0);
+  return (
+    <section>
+      <div style={{ color: C.textSub, fontSize: 12, marginBottom: 12 }}>
+        Commercial alteration, addition and upfit work: City of Charleston building permits plus renovation projects from the GC pipeline.
+        {r && <> Showing {r.permit_types.join(" and ")} permits for {r.work_classes.join(" or ").toLowerCase()} of {fmt$(r.min_value)} or more from the last {Math.round(r.max_age_days / 30)} months{r.include_pipeline ? "" : ", without pipeline projects"}.</>}
+      </div>
+      {shownData && (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
+          <input type="search" aria-label="Search renovations" placeholder="Search name, address, owner or contractor" value={query} onChange={(e) => setQuery(e.target.value)}
+            style={{ ...adminInput, flex: "1 1 240px", width: "auto" }} />
+          {[["", `All (${shownData.items.length})`], ["permit", `Permits (${shownData.counts.permit})`], ["pipeline", `Pipeline (${shownData.counts.pipeline})`]].map(([id, label]) => (
+            <button key={id} aria-pressed={kind === id} style={chipStyle(kind === id, C.sky)} onClick={() => setKind(id)}>{label}</button>
+          ))}
+          {isAdmin && <button style={chipStyle(showRules, C.orange)} aria-expanded={showRules} onClick={() => setShowRules((v) => !v)}>⚙ Edit rules</button>}
+          {isAdmin && shownData.hidden_count > 0 && (
+            <button style={{ ...homeLinkBtn, fontSize: 12 }} onClick={() => setShowHidden((v) => !v)}>
+              {showHidden ? "Hide removed entries" : `Show ${shownData.hidden_count} removed`}
+            </button>
+          )}
+        </div>
+      )}
+      {isAdmin && showRules && shownData && <RenovationRules key={JSON.stringify(shownData.rules)} data={shownData} onSaved={() => { setShowRules(false); reload(); }} />}
+      {loading && !shownData ? <div style={{ textAlign: "center", padding: 40 }}><div style={styles.spinner} /></div>
+        : failed && !shownData ? <div style={{ color: C.textMuted, fontSize: 13, padding: "24px 0", textAlign: "center" }}>Couldn't load commercial renovations. Try again shortly.</div>
+        : items.length === 0 ? (
+          <div style={{ color: C.textMuted, fontSize: 13, padding: 24, textAlign: "center", border: `1px dashed ${C.border}`, borderRadius: 10 }}>
+            {q || kind ? "Nothing matches." : "No commercial renovations match the rules yet."}
+          </div>
+        ) : (
+          <>
+            <div style={{ color: C.textMuted, fontSize: 12, marginBottom: 8 }}>{items.length} job{items.length === 1 ? "" : "s"} · {fmt$(total)} total</div>
+            {items.map((it) => <RenovationCard key={it.key} item={it} isAdmin={isAdmin} onChanged={reload} />)}
+          </>
+        )}
+    </section>
   );
 }
 
@@ -6354,13 +6571,13 @@ function LandingTab({
       ) : (
         <>
         <div role="group" aria-label="GC view" style={{ display: "flex", gap: 6, marginBottom: 14 }}>
-          {[["pipeline", "Pipeline"], ["bids", `Open bids${bidsLoading ? "" : ` (${bidItems.length})`}`]].map(([id, label]) => (
+          {[["pipeline", "Pipeline"], ["renovations", "Commercial renovations"], ["bids", `Open bids${bidsLoading ? "" : ` (${bidItems.length})`}`]].map(([id, label]) => (
             <button key={id} aria-pressed={gcSub === id} style={chipStyle(gcSub === id, C.sky)} onClick={() => updatePrefs({ gcSub: id })}>
               {label}
             </button>
           ))}
         </div>
-        {gcSub === "pipeline" ? <GcPipelineSection /> : (
+        {gcSub === "pipeline" ? <GcPipelineSection /> : gcSub === "renovations" ? <RenovationsSection /> : (
         <LandingSection
           key="gc"
           blurb="Open general-contractor solicitations in the Charleston area, soonest deadline first. Single-trade scopes (roofing, HVAC, paving and the like) are left out."
