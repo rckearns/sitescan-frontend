@@ -1467,6 +1467,156 @@ function FilterBar({ filters, setFilters }) {
 
 // ─── SAVED PROJECTS TAB ─────────────────────────────────────────────────────
 
+// ─── CALENDAR ────────────────────────────────────────────────────────────────
+// Bid deadlines, pipeline solicitation deadlines and City board meetings by date.
+
+const CAL_KINDS = {
+  bid: { label: "Bid deadlines", color: "#f0a030" },
+  solicitation: { label: "Solicitation deadlines", color: "#7ec8e3" },
+  hearing: { label: "Board meetings", color: "#22c55e" },
+};
+const calIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const calDate = (iso) => new Date(`${iso}T12:00:00`);
+const calTime = (hm) => {
+  if (!hm) return "";
+  const [h, m] = hm.split(":").map(Number);
+  return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
+};
+
+function CalendarEvent({ ev }) {
+  const [open, setOpen] = useState(false);
+  const kind = CAL_KINDS[ev.kind] || CAL_KINDS.bid;
+  const items = ev.items || [];
+  return (
+    <div style={{ borderLeft: `3px solid ${kind.color}`, padding: "8px 12px", marginBottom: 6, background: C.surface, border: `1px solid ${C.border}`, borderLeftWidth: 3, borderLeftColor: kind.color, borderRadius: 8 }}>
+      <div style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
+        <span style={{ color: C.text, fontWeight: 600, fontSize: 13 }}>{ev.title}</span>
+        {ev.time && <span style={{ color: kind.color, fontSize: 12 }}>{ev.kind === "hearing" ? "" : "due "}{calTime(ev.time)}</span>}
+        {ev.value ? <span style={{ color: C.textSub, fontSize: 12, fontFamily: "'JetBrains Mono', monospace" }}>{fmt$(ev.value)}</span> : null}
+        {ev.url && <a href={ev.url} target="_blank" rel="noopener noreferrer" style={{ color: C.blue, fontSize: 12, marginLeft: "auto" }}>
+          {ev.kind === "hearing" ? "Agenda" : "Source"}</a>}
+      </div>
+      <div style={{ color: C.textMuted, fontSize: 12, marginTop: 2 }}>
+        {[kind.label.replace(/s$/, ""), ev.subtitle, ev.location].filter(Boolean).join(" · ")}
+      </div>
+      {items.length > 0 && (
+        <>
+          <button style={{ ...homeLinkBtn, fontSize: 12, marginTop: 4 }} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+            {open ? "Hide agenda items" : `Show ${items.length} agenda item${items.length === 1 ? "" : "s"}`}
+          </button>
+          {open && items.map((it, i) => (
+            <div key={i} style={{ borderTop: `1px solid ${C.border}`, marginTop: 6, paddingTop: 6, fontSize: 12 }}>
+              <div style={{ color: C.text }}>
+                {it.address || "No address"}
+                {it.stage ? <span style={{ color: kind.color }}> · {it.stage}</span> : null}
+                {it.case_number ? <span style={{ color: C.textMuted }}> · {it.case_number}</span> : null}
+              </div>
+              {it.request && <div style={{ color: C.textSub }}>{it.request}</div>}
+              {it.applicant && <div style={{ color: C.textMuted }}>{it.applicant}</div>}
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+function CalendarTab() {
+  const today = calIso(new Date());
+  const [month, setMonth] = useState(() => { const d = new Date(); return { y: d.getFullYear(), m: d.getMonth() }; });
+  const [kinds, setKinds] = useState(() => new Set(Object.keys(CAL_KINDS)));
+  const [selected, setSelected] = useState(null);     // a day (ISO) picked in the grid
+
+  // The weeks the grid shows: from the Sunday on or before the 1st, six rows.
+  const first = new Date(month.y, month.m, 1);
+  const gridStart = new Date(month.y, month.m, 1 - first.getDay());
+  const days = Array.from({ length: 42 }, (_, i) => new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i));
+  const { data, loading, failed } = useApiGet(`/calendar?start=${calIso(days[0])}&end=${calIso(days[41])}`, (d) => Array.isArray(d?.events));
+
+  const events = (data?.events || []).filter((e) => kinds.has(e.kind));
+  const byDay = {};
+  events.forEach((e) => { (byDay[e.date] = byDay[e.date] || []).push(e); });
+  const inMonth = (iso) => calDate(iso).getMonth() === month.m;
+  const listDays = Object.keys(byDay).filter((d) => (selected ? d === selected : inMonth(d))).sort();
+  const move = (n) => { setSelected(null); setMonth(({ y, m }) => { const d = new Date(y, m + n, 1); return { y: d.getFullYear(), m: d.getMonth() }; }); };
+  const toggle = (k) => setKinds((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  const title = first.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  const navBtn = { background: C.surface, color: C.text, border: `1px solid ${C.border}`, borderRadius: 8, padding: "5px 12px", cursor: "pointer", fontSize: 13, fontFamily: "'DM Sans', sans-serif" };
+
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+        <button style={navBtn} onClick={() => move(-1)} aria-label="Previous month">‹</button>
+        <div style={{ color: C.text, fontWeight: 700, fontSize: 18, minWidth: 170, textAlign: "center" }}>{title}</div>
+        <button style={navBtn} onClick={() => move(1)} aria-label="Next month">›</button>
+        <button style={navBtn} onClick={() => { const d = new Date(); setMonth({ y: d.getFullYear(), m: d.getMonth() }); setSelected(today); }}>Today</button>
+        <div role="group" aria-label="Show" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginLeft: "auto" }}>
+          {Object.entries(CAL_KINDS).map(([k, v]) => (
+            <button key={k} style={chipStyle(kinds.has(k), v.color)} aria-pressed={kinds.has(k)} onClick={() => toggle(k)}>
+              {v.label}{data?.counts?.[k] ? ` (${data.counts[k]})` : ""}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 1, background: C.border, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden", marginBottom: 16 }}>
+        {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
+          <div key={d} style={{ background: C.surface, color: C.textMuted, fontSize: 10, textTransform: "uppercase", letterSpacing: 1, padding: "5px 6px", fontFamily: "'Space Mono', monospace" }}>{d}</div>
+        ))}
+        {days.map((d) => {
+          const iso = calIso(d);
+          const evs = byDay[iso] || [];
+          const dim = d.getMonth() !== month.m;
+          const isSel = selected === iso;
+          return (
+            <button key={iso} type="button" onClick={() => setSelected(isSel ? null : iso)}
+              aria-pressed={isSel} aria-label={`${d.toLocaleDateString("en-US", { month: "long", day: "numeric" })}: ${evs.length} event${evs.length === 1 ? "" : "s"}`}
+              style={{
+                background: isSel ? `${C.navy}70` : C.bg, border: "none", outline: isSel ? `1px solid ${C.sky}` : "none", outlineOffset: -1,
+                minHeight: 78, padding: "4px 5px", textAlign: "left", cursor: "pointer", fontFamily: "inherit", overflow: "hidden",
+                display: "flex", flexDirection: "column", alignItems: "flex-start", justifyContent: "flex-start", minWidth: 0,
+              }}>
+              <div style={{
+                fontSize: 11, fontWeight: iso === today ? 700 : 400, marginBottom: 3,
+                color: iso === today ? "#000" : dim ? C.textMuted : C.textSub,
+                ...(iso === today ? { background: C.orange, borderRadius: 10, display: "inline-block", padding: "0 6px" } : {}),
+              }}>{d.getDate()}</div>
+              {evs.slice(0, 3).map((e) => (
+                <div key={e.id} title={e.title} style={{
+                  fontSize: 10, lineHeight: 1.35, color: C.text, opacity: dim ? 0.55 : 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+                  maxWidth: "100%", boxSizing: "border-box",
+                  borderLeft: `2px solid ${CAL_KINDS[e.kind]?.color || C.border}`, paddingLeft: 4, marginBottom: 2,
+                }}>{e.kind === "hearing" ? e.title.replace(/ meeting$/, "") : e.title}</div>
+              ))}
+              {evs.length > 3 && <div style={{ fontSize: 10, color: C.textMuted }}>+{evs.length - 3} more</div>}
+            </button>
+          );
+        })}
+      </div>
+
+      {loading && !data ? <div style={{ textAlign: "center", padding: 30 }}><div style={styles.spinner} /></div>
+        : failed ? <div style={{ color: C.textMuted, padding: 20, textAlign: "center" }}>Couldn't load the calendar. Try again shortly.</div>
+        : listDays.length === 0 ? (
+          <div style={{ color: C.textMuted, fontSize: 13, padding: 20, textAlign: "center", border: `1px dashed ${C.border}`, borderRadius: 10 }}>
+            {selected ? `Nothing on ${calDate(selected).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}.` : `Nothing scheduled in ${title} yet.`}
+          </div>
+        ) : listDays.map((d) => (
+          <div key={d} style={{ marginBottom: 14 }}>
+            <div style={{ color: d === today ? C.orange : C.textSub, fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 6 }}>
+              {calDate(d).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}{d === today ? " · today" : d < today ? " · past" : ""}
+            </div>
+            {byDay[d].map((e) => <CalendarEvent key={e.id} ev={e} />)}
+          </div>
+        ))}
+      {selected && <button style={{ ...homeLinkBtn, fontSize: 12 }} onClick={() => setSelected(null)}>Show all of {title}</button>}
+      <div style={{ color: C.textMuted, fontSize: 11, marginTop: 14 }}>
+        Board meetings appear once the City posts the agenda, usually about a week ahead. Deadlines come from open bids and from
+        solicitations in the GC pipeline.
+      </div>
+    </div>
+  );
+}
+
 function SavedTab({ saved, onUnsave }) {
   if (!saved.length) {
     return (
@@ -6577,6 +6727,7 @@ export default function SiteScanApp() {
               { id: "home",         label: "Home",                       icon: "🏠" },
               { id: "scanner",      label: "Permits",                    icon: "🏗️" },
               { id: "map",          label: "Map",                        icon: "🗺️" },
+              { id: "calendar",     label: "Calendar",                   icon: "📅" },
               { id: "saved",        label: `Saved (${saved.length})`,    icon: "★" },
               { id: "contractors",  label: "Contractors",                icon: "🤝" },
               { id: "company",      label: "Profile",                    icon: "🏢" },
@@ -6689,6 +6840,7 @@ export default function SiteScanApp() {
             })}
           />
         )}
+        {tab === "calendar" && <CalendarTab />}
         {tab === "saved" && <SavedTab saved={saved} onUnsave={unsaveProject} />}
         {tab === "contractors" && <AdminContext.Provider value={isAdmin}><ContractorsTab /></AdminContext.Provider>}
         {tab === "usage" && isAdmin && <AdminContext.Provider value={isAdmin}><AdminTab /></AdminContext.Provider>}
