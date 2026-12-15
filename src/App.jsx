@@ -1662,8 +1662,8 @@ function SavedTab({ saved, onUnsave }) {
 // Trade display sequence (maps backend trade IDs to construction order)
 const TRADE_SEQUENCE = [
   "general", "demolition", "grading-sitework", "framing", "masonry",
-  "concrete", "roofing", "siding-exterior", "windows-doors",
-  "drywall-finishes", "insulation", "plumbing", "hvac", "electrical",
+  "concrete", "roofing", "siding-exterior", "windows-doors", "doors-hardware",
+  "drywall-finishes", "millwork", "casework", "insulation", "plumbing", "hvac", "electrical",
   "fire-protection", "vendor",
 ];
 
@@ -1677,6 +1677,9 @@ const TRADE_ICONS = {
   "hvac": "\u{1F4A8}",
   "grading-sitework": "\u{1F69C}",
   "windows-doors": "\u{1FA9F}",
+  "doors-hardware": "\u{1F6AA}",
+  "millwork": "\u{1FA9A}",
+  "casework": "\u{1F5C4}\uFE0F",
   "drywall-finishes": "\u{1F529}",
   "siding-exterior": "\u{1F3D8}\uFE0F",
   "demolition": "\u{1F4A5}",
@@ -5603,6 +5606,68 @@ function RenovationRules({ data, onSaved }) {
   );
 }
 
+const BLANK_LEAD = { title: "", address: "", city: "Charleston", square_feet: "", value: "", status: "Upcoming vacancy", expected_date: "",
+  owner: "", tenant: "", broker: "", source: "", source_url: "", notes: "" };
+
+// Add or change a job entered by hand (e.g. an upcoming vacancy from a broker's quarterly report).
+function RenovationLeadForm({ lead, onDone }) {
+  const [form, setForm] = useState(() => (lead ? {
+    ...BLANK_LEAD, ...Object.fromEntries(Object.keys(BLANK_LEAD).map((k) => [k, lead[k] == null ? "" : String(lead[k])])),
+  } : BLANK_LEAD));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const save = async () => {
+    setBusy(true); setError("");
+    try {
+      const body = { ...form, title: form.title.trim(), square_feet: pfNum(form.square_feet), value: pfNum(form.value), expected_date: form.expected_date || null };
+      await apiSend(lead ? `/renovations/manual/${lead.lead_id}` : "/renovations/manual", lead ? "PUT" : "POST", body);
+      onDone(true);
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  const remove = async () => {
+    if (!window.confirm(`Delete "${lead.title}"? This can't be undone.`)) return;
+    setBusy(true); setError("");
+    try { await apiSend(`/renovations/manual/${lead.lead_id}`, "DELETE"); onDone(true); } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  const field = (k, label, props = {}) => (
+    <label key={k} style={adminLabel}>{label}
+      <input style={adminInput} value={form[k]} onChange={(e) => set(k, e.target.value)} {...props} />
+    </label>
+  );
+  return (
+    <div style={{ margin: "0 0 14px", padding: 14, border: `1px solid ${C.sky}55`, borderRadius: 10, background: `${C.sky}0a` }}>
+      <div style={{ fontWeight: 700, color: C.text, fontSize: 14, marginBottom: 2 }}>{lead ? "Edit job" : "Add a renovation job"}</div>
+      <div style={{ color: C.textMuted, fontSize: 11, marginBottom: 12 }}>
+        For work that isn't in the permit or pipeline data, such as an upcoming vacancy from a broker's quarterly report. Every user sees it. Only the name is required.
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))", gap: 10, marginBottom: 10 }}>
+        {field("title", "Property or project name", { placeholder: "e.g. 25 Calhoun St, 4th floor" })}
+        {field("address", "Address")}
+        {field("city", "City")}
+        {field("square_feet", "Square feet", { inputMode: "decimal" })}
+        {field("value", "Estimated value ($)", { inputMode: "decimal" })}
+        {field("status", "Status", { placeholder: "Upcoming vacancy, Tenant signed…" })}
+        {field("expected_date", "Vacancy or start date", { type: "date" })}
+        {field("tenant", "Tenant", { placeholder: "Leaving or moving in" })}
+        {field("owner", "Owner / landlord")}
+        {field("broker", "Broker")}
+        {field("source", "Source", { placeholder: "e.g. CBRE Q4 2026 office report" })}
+        {field("source_url", "Link")}
+      </div>
+      <label style={adminLabel}>Notes
+        <textarea rows={3} style={{ ...adminInput, resize: "vertical" }} value={form.notes} onChange={(e) => set("notes", e.target.value)} />
+      </label>
+      {error && <div role="alert" style={{ color: "#ef4444", fontSize: 12, margin: "8px 0 0" }}>{error}</div>}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+        <button style={adminBtn(true)} onClick={save} disabled={busy || !form.title.trim()}>{busy ? "Saving…" : lead ? "Save" : "Add job"}</button>
+        <button style={adminBtn(false)} onClick={() => onDone(false)} disabled={busy}>Cancel</button>
+        {lead && <button style={{ ...adminBtn(false), marginLeft: "auto", color: C.orange }} onClick={remove} disabled={busy}>Delete job</button>}
+      </div>
+    </div>
+  );
+}
+
 function RenovationCard({ item: it, isAdmin, onChanged }) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState(null);
@@ -5621,10 +5686,13 @@ function RenovationCard({ item: it, isAdmin, onChanged }) {
   };
   const save = () => send("PUT", { title: form.title.trim(), value: pfNum(form.value), status: form.status.trim(), notes: form.notes, hidden: form.hidden });
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
-  const color = it.kind === "permit" ? C.orange : C.sky;
+  const manual = it.kind === "manual";
+  const color = it.kind === "permit" ? C.orange : manual ? "#22c55e" : C.sky;
   const meta = [
-    it.kind === "permit" ? `${it.permit_type} · ${it.work_class}` : `GC pipeline${it.stage ? ` · ${it.stage}` : ""}`,
-    it.owner, it.contractors?.length ? `Contractor: ${it.contractors.slice(0, 3).join(", ")}${it.contractors.length > 3 ? "…" : ""}` : "",
+    it.kind === "permit" ? `${it.permit_type} · ${it.work_class}` : manual ? (it.status || "Added by hand") : `GC pipeline${it.stage ? ` · ${it.stage}` : ""}`,
+    manual && it.tenant ? `Tenant: ${it.tenant}` : "", it.owner && manual ? `Owner: ${it.owner}` : it.owner,
+    manual && it.broker ? `Broker: ${it.broker}` : "", manual && it.source ? `Source: ${it.source}` : "",
+    it.contractors?.length ? `Contractor: ${it.contractors.slice(0, 3).join(", ")}${it.contractors.length > 3 ? "…" : ""}` : "",
     it.status && it.kind === "permit" ? it.status : "", it.permit_count > 1 ? `${it.permit_count} permits` : it.permit_number,
     it.square_feet ? `${Number(it.square_feet).toLocaleString()} SF` : "",
   ].filter(Boolean).join(" · ");
@@ -5640,7 +5708,9 @@ function RenovationCard({ item: it, isAdmin, onChanged }) {
           <div style={{ ...styles.projectMeta, display: "flex", flexWrap: "wrap", columnGap: 12, rowGap: 2 }}>
             {it.address && it.address !== it.title && <span style={{ color: C.text }}>{it.address}</span>}
             {it.city && <span>{it.city}</span>}
-            {(it.last_date || it.date) && <span>{fmtDate(it.last_date || it.date)}</span>}
+            {manual && it.expected_date
+              ? <span style={{ color: "#22c55e" }}>Expected {fmtDate(`${it.expected_date}T12:00:00`)}</span>
+              : (it.last_date || it.date) && !manual && <span>{fmtDate(it.last_date || it.date)}</span>}
             {it.source_url && <a href={it.source_url} target="_blank" rel="noopener noreferrer" style={{ color: C.blue }}>Source</a>}
             {isAdmin && !editing && <button style={{ ...homeLinkBtn, fontSize: 11 }} onClick={startEdit} aria-label={`Edit ${it.title}`}>✎ Edit</button>}
           </div>
@@ -5655,7 +5725,12 @@ function RenovationCard({ item: it, isAdmin, onChanged }) {
           <div style={{ color: C.text, fontWeight: 700, fontSize: 14, fontFamily: "'JetBrains Mono', monospace", whiteSpace: "nowrap" }}>{it.value ? fmt$(it.value) : "—"}</div>
         </div>
       </div>
-      {editing && form && (
+      {editing && manual && (
+        <div style={{ marginTop: 10 }}>
+          <RenovationLeadForm lead={it} onDone={(changed) => { setEditing(false); if (changed) onChanged(); }} />
+        </div>
+      )}
+      {editing && form && !manual && (
         <div style={{ marginTop: 10, padding: 12, border: `1px solid ${C.sky}55`, borderRadius: 10, background: `${C.sky}0a` }}>
           <div style={{ color: C.textMuted, fontSize: 11, marginBottom: 10 }}>Every user sees these changes. Leave a field blank to keep the {it.kind === "permit" ? "permit's" : "pipeline's"} own value.</div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(200px, 100%), 1fr))", gap: 10, marginBottom: 10 }}>
@@ -5693,6 +5768,7 @@ function RenovationsSection() {
   const [version, setVersion] = useState(0);
   const [showHidden, setShowHidden] = useState(false);
   const [showRules, setShowRules] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const { data, loading, failed } = useApiGet(
@@ -5703,22 +5779,24 @@ function RenovationsSection() {
   const reload = () => setVersion((v) => v + 1);
   const q = query.trim().toLowerCase();
   const items = (shownData?.items || []).filter((i) => (!kind || i.kind === kind)
-    && (!q || [i.title, i.address, i.owner, i.notes, i.permit_number, ...(i.contractors || [])].some((v) => (v || "").toLowerCase().includes(q))));
+    && (!q || [i.title, i.address, i.owner, i.notes, i.permit_number, i.tenant, i.broker, i.source, ...(i.contractors || [])].some((v) => (v || "").toLowerCase().includes(q))));
   const r = shownData?.rules;
   const total = items.reduce((sum, i) => sum + (i.value || 0), 0);
   return (
     <section>
       <div style={{ color: C.textSub, fontSize: 12, marginBottom: 12 }}>
-        Commercial alteration, addition and upfit work: City of Charleston building permits plus renovation projects from the GC pipeline.
+        Commercial alteration, addition and upfit work: City of Charleston building permits, renovation projects from the GC pipeline, and jobs added by hand.
         {r && <> Showing {r.permit_types.join(" and ")} permits for {r.work_classes.join(" or ").toLowerCase()} of {fmt$(r.min_value)} or more from the last {Math.round(r.max_age_days / 30)} months{r.include_pipeline ? "" : ", without pipeline projects"}.</>}
       </div>
       {shownData && (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
           <input type="search" aria-label="Search renovations" placeholder="Search name, address, owner or contractor" value={query} onChange={(e) => setQuery(e.target.value)}
             style={{ ...adminInput, flex: "1 1 240px", width: "auto" }} />
-          {[["", `All (${shownData.items.length})`], ["permit", `Permits (${shownData.counts.permit})`], ["pipeline", `Pipeline (${shownData.counts.pipeline})`]].map(([id, label]) => (
+          {[["", `All (${shownData.items.length})`], ["permit", `Permits (${shownData.counts.permit})`], ["pipeline", `Pipeline (${shownData.counts.pipeline})`],
+            ...(shownData.counts.manual ? [["manual", `Added by hand (${shownData.counts.manual})`]] : [])].map(([id, label]) => (
             <button key={id} aria-pressed={kind === id} style={chipStyle(kind === id, C.sky)} onClick={() => setKind(id)}>{label}</button>
           ))}
+          {isAdmin && <button style={chipStyle(adding, "#22c55e")} aria-expanded={adding} onClick={() => setAdding((v) => !v)}>＋ Add a job</button>}
           {isAdmin && <button style={chipStyle(showRules, C.orange)} aria-expanded={showRules} onClick={() => setShowRules((v) => !v)}>⚙ Edit rules</button>}
           {isAdmin && shownData.hidden_count > 0 && (
             <button style={{ ...homeLinkBtn, fontSize: 12 }} onClick={() => setShowHidden((v) => !v)}>
@@ -5727,6 +5805,7 @@ function RenovationsSection() {
           )}
         </div>
       )}
+      {isAdmin && adding && <RenovationLeadForm onDone={(changed) => { setAdding(false); if (changed) reload(); }} />}
       {isAdmin && showRules && shownData && <RenovationRules key={JSON.stringify(shownData.rules)} data={shownData} onSaved={() => { setShowRules(false); reload(); }} />}
       {loading && !shownData ? <div style={{ textAlign: "center", padding: 40 }}><div style={styles.spinner} /></div>
         : failed && !shownData ? <div style={{ color: C.textMuted, fontSize: 13, padding: "24px 0", textAlign: "center" }}>Couldn't load commercial renovations. Try again shortly.</div>
