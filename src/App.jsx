@@ -5115,6 +5115,7 @@ const GC_SOURCE_LABELS = {
   "scbo-ae": "SCBO · A/E",
   "scbo-construction": "SCBO",
   board: "City board",
+  "musc-board": "MUSC board of trustees",
   award: "Agency notice",
   intel: "Research note",
 };
